@@ -11,7 +11,7 @@ the [n8n guide to community nodes](https://docs.n8n.io/integrations/community-no
 
 ## Credential
 
-Create a **ctxflow API** credential:
+Create a **Ctxflow API** credential:
 
 | Field      | Value                                                                              |
 | ---------- | ---------------------------------------------------------------------------------- |
@@ -27,7 +27,7 @@ Connect the node after the AI Agent: resource **Turn**, operation **Record**.
 | Parameter         | Value                                                                            |
 | ----------------- | -------------------------------------------------------------------------------- |
 | AI Agent Node     | Name of the AI Agent node. The default is the previous node                      |
-| Question          | Text of the user (required)                                                      |
+| Question          | Text of the user                                                                 |
 | Answer            | Text of the agent. The default is `{{ $json.output }}`                           |
 | Conversation ID   | Turns with the same ID are one conversation                                      |
 | End User ID       | Option. ID of the person who asked                                               |
@@ -47,7 +47,9 @@ The node passes each item on unchanged and adds `ctxflow`:
 { "output": "…", "ctxflow": { "traceId": "…", "spanId": "…", "sent": true } }
 ```
 
-`warning` is added when something is missing or could not be sent.
+`sent` is `true` only when ctxflow accepted the data. `warning` is added when something is missing or
+could not be sent: for example an empty question, or an expression that gave nothing. If the AI Agent
+did not run in this execution, nothing is sent and there are no ids.
 
 ## Example workflow
 
@@ -132,9 +134,13 @@ execution.
 
 ## Limits
 
+- Tested with n8n 2.50.
 - The node reads the run data of the execution, which n8n does not document. If a version of n8n
   changes it, the turn is still sent with question, answer, conversation and user, and `warning` says
   what is missing.
+- When the node cannot tell for certain which call or which item something belongs to, it leaves it
+  out and says so in `warning`. For example, two calls of a tool with the same arguments in an earlier
+  step of the agent are sent without their call ID.
 - If one run of the AI Agent handles several items, the model calls are not sent: n8n does not say
   which item each call belongs to. To get them, process one item at a time, for example with
   **Loop Over Items**.
@@ -145,8 +151,9 @@ execution.
 - Documents are recognized only for vector store nodes used directly as a tool of the agent, with
   their metadata included.
 - What happens inside another workflow that a tool calls is not sent.
-- The node never stops the workflow because ctxflow does not answer or refuses the data. It waits at
-  most 10 seconds for each request, does not retry, and reports `sent: false` with the reason.
+- The node never stops the workflow because ctxflow does not answer or refuses the data. One
+  execution of the node waits at most 10 seconds in total, does not retry, does not follow
+  redirects, and reports `sent: false` with the reason.
 
 ## License
 
