@@ -42,6 +42,25 @@ export interface Turn {
 
 const AGENT_TOOL_TYPE = /\.agentTool$/;
 const VECTOR_STORE_TYPE = /\.vectorStore[A-Z]/;
+/** The error names that may leave n8n without text: any other name is free text. */
+const KNOWN_ERRORS = new Set([
+	'AbortError',
+	'ApplicationError',
+	'AxiosError',
+	'Error',
+	'ExpressionError',
+	'NodeApiError',
+	'NodeOperationError',
+	'OperationalError',
+	'RangeError',
+	'ReferenceError',
+	'SyntaxError',
+	'TimeoutError',
+	'TypeError',
+	'UnexpectedError',
+	'UserError',
+	'WorkflowOperationError',
+]);
 
 function runError(error: RunError | undefined): Span['error'] {
 	return error && { type: error.name, message: error.message };
@@ -89,7 +108,7 @@ class TurnBuilder {
 
 	private status(error: Span['error']): Span['error'] {
 		if (!error || this.options.sendText) return error;
-		return { type: error.type };
+		return { type: error.type && KNOWN_ERRORS.has(error.type) ? error.type : 'Error' };
 	}
 
 	private add(span: Omit<Span, 'traceId'>): Span {
@@ -283,7 +302,9 @@ class TurnBuilder {
 		}
 		this.checkModelCalls(graph, run);
 		if (analysis.unreadable) {
-			this.warnings.add('Some calls of the AI Agent could not be read and are not sent');
+			this.warnings.add(
+				'Some calls of the AI Agent could not be read or attributed to it and are not sent',
+			);
 		}
 		if (itemCount > 1) {
 			if (itemIndex === undefined) {

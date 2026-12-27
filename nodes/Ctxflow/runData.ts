@@ -4,6 +4,7 @@
  */
 import type { IExecuteFunctions, ISourceData } from 'n8n-workflow';
 
+import { Timeline } from './timeline';
 import { asArray, asNumber, asRecord, asString, isRecord } from './values';
 
 export type RunKind = 'model' | 'tool' | 'other';
@@ -182,6 +183,8 @@ export class RunData {
 		const calls: Calls = { runs: new Map(), unreadable: new Set(), unattributed: new Set() };
 		// Each sub-node without runs is resolved once, however many runs name it.
 		const behind = new Map<string, string | undefined>();
+		const timelines = new Map<string, Timeline | 'engine' | 'unreadable'>();
+		const unknownCallers = new Set<string>();
 		for (const node of Object.keys(this.nodes)) {
 			asArray(this.nodes[node]).forEach((value, index) => {
 				const record = asRecord(value);
@@ -192,10 +195,21 @@ export class RunData {
 				if (named === undefined) return;
 				const run = this.runs(node)[index];
 				let caller = named;
-				let callerRun = run?.resumed
-					? this.firstRunAfter(named, run.order)
-					: (asNumber(source.previousNodeRun) ?? 0);
-				if (!this.has(named)) {
+				let callerRun: number | undefined = asNumber(source.previousNodeRun) ?? 0;
+				if (this.has(named)) {
+					let timeline = timelines.get(named);
+					if (!timeline) timelines.set(named, (timeline = this.timeline(named)));
+					if (run?.resumed) callerRun = this.firstRunAfter(named, run.order);
+					else if (types.includes(TOOL) && timeline !== 'engine') {
+						// The index of the caller is not to be trusted here: the time of the run tells it.
+						const holding = run && timeline !== 'unreadable' ? timeline.holding(run) : [];
+						callerRun = holding.length === 1 ? holding[0].run : undefined;
+						for (const each of holding.length > 1 ? holding : []) {
+							calls.unreadable.add(runKey(named, each.run));
+						}
+						if (holding.length === 0) unknownCallers.add(named);
+					}
+				} else {
 					if (!behind.has(named)) behind.set(named, this.onlyCaller(named, calls.unattributed));
 					const only = behind.get(named);
 					if (only === undefined) return;
@@ -213,10 +227,29 @@ export class RunData {
 				else calls.runs.set(key, [run]);
 			});
 		}
+		// A call that no run holds may belong to any of them.
+		for (const caller of unknownCallers) {
+			asArray(this.nodes[caller]).forEach((_, at) => calls.unreadable.add(runKey(caller, at)));
+		}
 		for (const list of calls.runs.values()) {
 			list.sort((a, b) => a.startMs - b.startMs || a.order - b.order);
 		}
 		return calls;
+	}
+
+	/**
+	 * How to tell which run of a node called a tool. When the engine of n8n runs the tools, as for an
+	 * agent that describes its calls, their index of the caller run is right. Else the node calls them
+	 * while it runs, and n8n often writes the index of the tool run in its place.
+	 */
+	private timeline(node: string): Timeline | 'engine' | 'unreadable' {
+		const runs = this.runs(node);
+		const engine = runs.some(
+			(run) => run && (run.resumed || run.toolCalls.size > 0 || run.earlierToolCalls.length > 0),
+		);
+		if (engine) return 'engine';
+		const readable = runs.filter((run) => run !== undefined);
+		return readable.length === runs.length ? new Timeline(readable) : 'unreadable';
 	}
 
 	/**
