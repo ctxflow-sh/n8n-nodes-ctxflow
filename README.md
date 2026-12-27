@@ -148,6 +148,10 @@ execution.
   to an output that is not the first one, such as the loop output of **Loop Over Items**. There,
   `$('Node').item` gives nothing. Use for example
   `{{ $('Loop Over Items').first(1, $runIndex).json.question }}`.
+- With a **Model Selector**, the model calls are sent when the selector is connected to one AI Agent
+  that ran once in the execution. In other cases, such as inside a loop, they are not sent.
+- With On Error = **Continue (using error output)**, the item leaves the ctxflow node through its
+  normal output.
 - Documents are recognized only for vector store nodes used directly as a tool of the agent, with
   their metadata included.
 - What happens inside another workflow that a tool calls is not sent.
