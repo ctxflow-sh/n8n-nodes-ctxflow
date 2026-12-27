@@ -39,7 +39,6 @@ export const properties: INodeProperties[] = [
 		displayName: 'Question',
 		name: 'question',
 		type: 'string',
-		required: true,
 		default: '',
 		displayOptions: forRecordTurn,
 		placeholder: "e.g. {{ $('Webhook').item.json.body.question }}",

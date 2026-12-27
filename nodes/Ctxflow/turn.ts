@@ -1,9 +1,10 @@
 /** Builds the spans of one turn of an AI Agent. */
 import { nodeNameToToolName } from 'n8n-workflow';
 
+import { rangeOf, type CallGraph, type Range } from './callGraph';
 import { generationText, messagesText, retrievedItems, toolArguments, toolResult } from './content';
 import { newSpanId, newTraceId, type Span } from './otlp';
-import { toolRunKey, type NodeRun, type RunData, type ToolCall } from './runData';
+import type { NodeRun, RunError, ToolCall } from './runData';
 import { asArray, asNumber, asRecord, asString, asText, parseJson } from './values';
 
 export interface TurnOptions {
@@ -24,7 +25,7 @@ export interface TurnOptions {
 
 /** The agent run that produced the item, with the item's place in it. */
 export interface AgentRun {
-	data: RunData;
+	graph: CallGraph;
 	run: NodeRun;
 	itemCount: number;
 	itemIndex?: number;
@@ -35,43 +36,42 @@ export interface Turn {
 	spanId: string;
 	spans: Span[];
 	warnings: string[];
-}
-
-interface Range {
-	startMs: number;
-	endMs: number;
+	/** The turn is an error. */
+	failed: boolean;
 }
 
 const AGENT_TOOL_TYPE = /\.agentTool$/;
 const VECTOR_STORE_TYPE = /\.vectorStore[A-Z]/;
 
-function rangeOf(run: NodeRun): Range {
-	return { startMs: run.startMs, endMs: run.startMs + run.durationMs };
+function runError(error: RunError | undefined): Span['error'] {
+	return error && { type: error.name, message: error.message };
 }
 
-function widen(range: Range, other: Range): void {
-	range.startMs = Math.min(range.startMs, other.startMs);
-	range.endMs = Math.max(range.endMs, other.endMs);
+/** The error of an item that an agent let go on: through its error output, or without an answer. */
+function itemError(json: Record<string, unknown>, fromErrorOutput = false): Span['error'] {
+	const error = json.error ?? undefined;
+	if (!fromErrorOutput && (error === undefined || json.output !== undefined)) return undefined;
+	return { type: 'Error', message: asString(error) ?? asString(asRecord(error).message) };
 }
 
-/** The error of an agent run: of the run, or of an item it let go on without an answer. */
-function agentError(run: NodeRun, itemIndex: number | undefined): Span['error'] {
-	if (run.error) return { type: run.error.name, message: run.error.message };
-	const items = run.output.map(asRecord);
-	const item =
-		items.length === 1
-			? items[0]
-			: items.find((entry) => asNumber(asRecord(entry.pairedItem).item) === itemIndex);
-	const json = asRecord(item?.json);
-	if (json.error === undefined || json.output !== undefined) return undefined;
-	const message = asString(json.error) ?? asString(asRecord(json.error).message);
-	return { type: 'Error', message };
+/** The error of the turn: of the agent run, or of the item that it gave for this one. */
+function agentError({ run, itemCount, itemIndex }: AgentRun): Span['error'] {
+	if (run.error) return runError(run.error);
+	for (const [output, items] of run.mainOutputs.entries()) {
+		const item = items
+			.map(asRecord)
+			.find((entry) => itemCount === 1 || asNumber(asRecord(entry.pairedItem).item) === itemIndex);
+		// The first output of an agent is its answer; another one is its error output.
+		if (item) return itemError(asRecord(item.json), output > 0);
+	}
+	return undefined;
 }
 
 class TurnBuilder {
 	readonly spans: Span[] = [];
-	readonly warnings: string[] = [];
+	readonly warnings = new Set<string>();
 	readonly traceId = newTraceId();
+	private readonly visited = new Set<NodeRun>();
 
 	constructor(private readonly options: TurnOptions) {}
 
@@ -101,8 +101,18 @@ class TurnBuilder {
 		});
 	}
 
+	private finish(root: Span): Turn {
+		return {
+			traceId: this.traceId,
+			spanId: root.spanId,
+			spans: this.spans,
+			warnings: [...this.warnings],
+			failed: root.error !== undefined,
+		};
+	}
+
 	/** The root span, filled with what the parameters of the node say. */
-	root(range: Range, error: Span['error']): Span {
+	private root(range: Range, error: Span['error']): Span {
 		const { options } = this;
 		const span = this.agentSpan(options.agentName, range);
 		Object.assign(span.attributes, {
@@ -120,8 +130,14 @@ class TurnBuilder {
 		const { tracing } = run;
 		const output = asRecord(asRecord(run.output[0]).json);
 		const usage = asRecord(output.tokenUsage);
+		// Of the options of the call, only the name of the requested model is read.
+		const requested = asRecord(asRecord(run.input[0]).options);
 		const model =
-			asString(tracing['gen_ai.response.model']) ?? asString(tracing['gen_ai.request.model']);
+			asString(tracing['gen_ai.response.model']) ??
+			asString(tracing['gen_ai.request.model']) ??
+			asString(requested.model) ??
+			asString(requested.model_name) ??
+			asString(requested.modelName);
 		this.add({
 			spanId: newSpanId(),
 			parentSpanId,
@@ -138,12 +154,8 @@ class TurnBuilder {
 				'input.value': this.text(messagesText(run.input[0])),
 				'output.value': run.error ? undefined : this.text(generationText(output)),
 			},
-			error: this.status(run.error && { type: run.error.name, message: run.error.message }),
+			error: this.status(runError(run.error)),
 		});
-	}
-
-	private isVectorStore(node: string): boolean {
-		return VECTOR_STORE_TYPE.test(this.options.toolTypes.get(node) ?? '');
 	}
 
 	/** A tool call: its arguments, its result and, for a vector store, the documents. */
@@ -153,7 +165,7 @@ class TurnBuilder {
 		parentSpanId: string,
 		error?: Span['error'],
 	): Span {
-		const retrieval = call.node !== undefined && this.isVectorStore(call.node);
+		const retrieval = VECTOR_STORE_TYPE.test(this.options.toolTypes.get(call.node ?? '') ?? '');
 		const items = retrieval ? retrievedItems(call.result, this.options.documentIdField) : undefined;
 		return this.add({
 			spanId: newSpanId(),
@@ -175,72 +187,104 @@ class TurnBuilder {
 	}
 
 	/** A tool run of the run data, with what it called: a sub-agent or models of its own. */
-	private toolRun(data: RunData, run: NodeRun, call: ToolCall, parentSpanId: string): Range {
+	private toolRun(graph: CallGraph, run: NodeRun, call: ToolCall, parentSpanId: string): void {
+		if (call.callId === undefined || call.toolName === undefined) {
+			this.warnings.add(
+				'Some tool calls could not be identified with certainty: their call ID is not sent',
+			);
+		}
 		const name = call.toolName ?? nodeNameToToolName(run.node);
 		const subAgent = AGENT_TOOL_TYPE.test(this.options.toolTypes.get(run.node) ?? '');
-		const error = subAgent
-			? agentError(run, undefined)
-			: run.error && { type: run.error.name, message: run.error.message };
-		const range = rangeOf(run);
-		const result = toolResult(run.output.map((item) => asRecord(item).json));
+		const outputs = run.output.map((item) => asRecord(item).json);
+		const error = runError(run.error) ?? (subAgent ? itemError(asRecord(outputs[0])) : undefined);
+		const result = toolResult(outputs);
+		const { range } = graph.analyze(run);
 		const span = this.toolSpan(
 			{ node: run.node, name, callId: call.callId, input: run.input[0], result },
 			range,
 			parentSpanId,
 			error,
 		);
-		if (subAgent) {
-			const agent = this.agentSpan(run.node, range, span.spanId);
-			const input = asRecord(run.input[0]);
-			Object.assign(agent.attributes, {
-				'input.value': this.text(asString(input.input) ?? run.input[0]),
-				'output.value': error ? undefined : this.text(result),
-			});
-			agent.error = this.status(error);
-			widen(range, this.calls(data, run, agent.spanId));
-			Object.assign(agent, range);
-		} else {
-			widen(range, this.calls(data, run, span.spanId));
+		if (!subAgent) {
+			this.calls(graph, run, span.spanId);
+			return;
 		}
-		Object.assign(span, range);
-		return range;
+		const agent = this.agentSpan(run.node, range, span.spanId);
+		Object.assign(agent.attributes, {
+			'input.value': this.text(asString(asRecord(run.input[0]).input) ?? run.input[0]),
+			'output.value': error ? undefined : this.text(result),
+		});
+		agent.error = this.status(error);
+		this.checkModelCalls(graph, run);
+		this.calls(graph, run, agent.spanId);
+	}
+
+	private checkModelCalls(graph: CallGraph, run: NodeRun): void {
+		if (!graph.analyze(run).hasModelCall) {
+			this.warnings.add('No model call of the AI Agent could be read');
+		}
 	}
 
 	/**
-	 * The model and tool calls of one node run, and the time range of the run with everything it
-	 * called. With `item`, the run served several items: only the tools of that item are its own.
+	 * The model and tool calls of one node run. With `item`, the run served several items: only the
+	 * tools of that item are its own.
 	 */
-	calls(data: RunData, caller: NodeRun, parentSpanId: string, item?: { index?: number }): Range {
-		const range = rangeOf(caller);
-		const called = data.calledBy(caller);
-		const tools = called.filter((run) => run.kind === 'tool');
-		const toolCalls = matchToolCalls(caller, tools);
-		let unassigned = false;
-		for (const run of called) {
-			widen(range, rangeOf(run));
-			if (run.kind === 'model') {
-				if (!item) this.modelSpan(run, parentSpanId);
-			} else if (run.kind === 'tool') {
-				const call = toolCalls.get(run) ?? {};
-				if (item && call.itemIndex === undefined) unassigned = true;
-				if (item && (call.itemIndex === undefined || call.itemIndex !== item.index)) continue;
-				widen(range, this.toolRun(data, run, call, parentSpanId));
-			} else {
-				// A sub-node that is not a model or a tool (an output parser) can call a model.
-				widen(range, this.calls(data, run, parentSpanId, item));
+	private calls(
+		graph: CallGraph,
+		caller: NodeRun,
+		parentSpanId: string,
+		item?: { index?: number },
+	): void {
+		if (this.visited.has(caller)) return;
+		this.visited.add(caller);
+		const analysis = graph.analyze(caller);
+		let called = analysis.called;
+		if (item) {
+			called = item.index === undefined ? [] : (analysis.toolsByItem.get(item.index) ?? []);
+			if (analysis.unassignedTools) {
+				this.warnings.add('Some tool calls could not be assigned to an item and are not sent');
 			}
 		}
-		if (unassigned) {
-			this.warnings.push('Some tool calls could not be assigned to an item and are not sent');
+		for (const run of called) {
+			if (run.kind === 'model') this.modelSpan(run, parentSpanId);
+			else if (run.kind === 'tool') {
+				this.toolRun(graph, run, analysis.toolCalls.get(run) ?? {}, parentSpanId);
+			} else this.calls(graph, run, parentSpanId);
 		}
-		return range;
 	}
 
-	/** Without run data: the tools that the item itself carries in `intermediateSteps`. */
-	intermediateSteps(range: Range, parentSpanId: string): number {
-		const steps = asArray(this.options.item.intermediateSteps).map(asRecord);
-		let count = 0;
-		for (const step of steps) {
+	/** The turn of an agent run of the run data. */
+	fromRunData(agent: AgentRun): Turn {
+		const { graph, run, itemCount, itemIndex } = agent;
+		const analysis = graph.analyze(run);
+		const root = this.root(analysis.range, agentError(agent));
+		this.checkModelCalls(graph, run);
+		if (analysis.unreadable) {
+			this.warnings.add('Some calls of the AI Agent could not be read and are not sent');
+		}
+		if (itemCount > 1) {
+			if (itemIndex === undefined) {
+				this.warnings.add('The item of the turn is not known: tool calls are not sent');
+			}
+			this.warnings.add(
+				`The AI Agent ran once for ${itemCount} items: model calls are not sent because n8n does not say which item they belong to`,
+			);
+		}
+		this.calls(graph, run, root.spanId, itemCount > 1 ? { index: itemIndex } : undefined);
+		return this.finish(root);
+	}
+
+	/** The turn without run data, with the tools that the item carries in `intermediateSteps`. */
+	fromItem(warning?: string): Turn {
+		const now = Date.now();
+		const range = { startMs: now, endMs: now };
+		const root = this.root(range, itemError(this.options.item));
+		if (warning !== undefined) {
+			this.warnings.add(warning);
+			return this.finish(root);
+		}
+		let tools = 0;
+		for (const step of asArray(this.options.item.intermediateSteps).map(asRecord)) {
 			const action = asRecord(step.action);
 			const name = asString(action.tool);
 			if (name === undefined) continue;
@@ -256,84 +300,38 @@ class TurnBuilder {
 					result: Array.isArray(observation) ? toolResult(observation) : step.observation,
 				},
 				range,
-				parentSpanId,
+				root.spanId,
 			);
-			count++;
+			tools++;
 		}
-		return count;
-	}
-}
-
-/**
- * Which call each tool run served. The agent run names the node run of its last step only; the calls
- * of earlier steps are matched by their arguments, in order.
- */
-function matchToolCalls(caller: NodeRun, runs: NodeRun[]): Map<NodeRun, ToolCall> {
-	const matched = new Map<NodeRun, ToolCall>();
-	const earlier: NodeRun[] = [];
-	for (const run of runs) {
-		const call = caller.toolCalls.get(toolRunKey(run.node, run.run));
-		if (call) matched.set(run, call);
-		else earlier.push(run);
-	}
-	for (const call of caller.earlierToolCalls) {
-		const sameInput = earlier.filter((run) => {
-			const input = toolArguments(run.input[0], call.toolName ?? '');
-			return (
-				JSON.stringify(input) === JSON.stringify(toolArguments(call.input, call.toolName ?? ''))
-			);
-		});
-		const run =
-			sameInput.find((entry) => nodeNameToToolName(entry.node) === call.toolName) ?? sameInput[0];
-		if (!run) continue;
-		matched.set(run, call);
-		earlier.splice(earlier.indexOf(run), 1);
-	}
-	return matched;
-}
-
-export function buildTurn(options: TurnOptions, agent: AgentRun | undefined): Turn {
-	const builder = new TurnBuilder(options);
-	let root: Span;
-	if (agent) {
-		const { data, run, itemCount, itemIndex } = agent;
-		const severalItems = itemCount > 1;
-		root = builder.root(rangeOf(run), agentError(run, itemIndex));
-		const range = builder.calls(
-			data,
-			run,
-			root.spanId,
-			severalItems ? { index: itemIndex } : undefined,
-		);
-		Object.assign(root, range);
-		if (severalItems && itemIndex === undefined) {
-			builder.warnings.push('The item of the turn is not known: tool calls are not sent');
-		}
-		if (severalItems) {
-			builder.warnings.push(
-				`The AI Agent ran once for ${itemCount} items: model calls are not sent because n8n does not say which item they belong to`,
-			);
-		}
-	} else {
-		const now = Date.now();
-		const range = { startMs: now, endMs: now };
-		root = builder.root(range, itemError(options.item));
-		const tools = builder.intermediateSteps(range, root.spanId);
-		builder.warnings.push(
+		this.warnings.add(
 			tools > 0
 				? 'Run data of the AI Agent is not available: model calls and times are missing, tools come from the intermediate steps'
 				: 'Run data of the AI Agent is not available: model calls, tools and times are missing',
 		);
+		return this.finish(root);
 	}
-	return {
-		traceId: builder.traceId,
-		spanId: root.spanId,
-		spans: builder.spans,
-		warnings: [...new Set(builder.warnings)],
-	};
 }
 
-function itemError(item: Record<string, unknown>): Span['error'] {
-	if (item.error === undefined || item.output !== undefined) return undefined;
-	return { type: 'Error', message: asString(item.error) };
+/**
+ * The turn from the agent run that `findAgentRun` gives. When there is none, or reading the run data
+ * fails, the turn has what the node itself knows. With `notAnAgent`, nothing is looked for.
+ */
+export function buildTurn(
+	options: TurnOptions,
+	findAgentRun: () => AgentRun | undefined,
+	notAnAgent?: string,
+): Turn {
+	if (notAnAgent !== undefined) return new TurnBuilder(options).fromItem(notAnAgent);
+	try {
+		const agent = findAgentRun();
+		if (agent) return new TurnBuilder(options).fromRunData(agent);
+	} catch {
+		// The run data has a shape or content that cannot be read; the turn is sent without it.
+	}
+	try {
+		return new TurnBuilder(options).fromItem();
+	} catch {
+		return new TurnBuilder({ ...options, item: {} }).fromItem();
+	}
 }

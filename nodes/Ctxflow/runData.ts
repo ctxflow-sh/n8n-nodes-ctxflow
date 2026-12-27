@@ -35,20 +35,20 @@ export interface NodeRun {
 	order: number;
 	/** The run stopped for its tools and went on, as an agent does. */
 	resumed: boolean;
-	/** The node run that fed or called this one. */
-	source?: { node: string; run: number };
 	error?: RunError;
 	/** JSON of the items a sub-node was called with. */
 	input: unknown[];
-	/** Items of all the outputs, each `{ json, pairedItem }`. */
+	/** Items of all the outputs of a sub-node, each `{ json, pairedItem }`. */
 	output: unknown[];
+	/** Items of each main output of a node of the main flow. */
+	mainOutputs: unknown[][];
 	tracing: Record<string, unknown>;
-	/** Tool calls of the last step of an agent, by `toolRunKey`. */
+	/** Tool calls of the last step of an agent, by `runKey` of the tool run. */
 	toolCalls: Map<string, ToolCall>;
 	earlierToolCalls: EarlierToolCall[];
 }
 
-export function toolRunKey(node: string, run: number): string {
+export function runKey(node: string, run: number): string {
 	return `${run}:${node}`;
 }
 
@@ -59,6 +59,11 @@ function itemsOf(connections: unknown): unknown[] {
 	return Object.values(asRecord(connections)).flatMap((outputs) =>
 		asArray(outputs).flatMap(asArray),
 	);
+}
+
+/** The connection types of a run: `main` for a node of the main flow, `ai_*` for a sub-node. */
+function connectionTypes(record: Record<string, unknown>): string[] {
+	return [...Object.keys(asRecord(record.data)), ...Object.keys(asRecord(record.inputOverride))];
 }
 
 function readToolCall(action: Record<string, unknown>, metadata: unknown): ToolCall {
@@ -76,11 +81,7 @@ function readRun(node: string, run: number, value: unknown): NodeRun | undefined
 	const durationMs = asNumber(value.executionTime);
 	if (startMs === undefined || durationMs === undefined) return undefined;
 
-	const data = asRecord(value.data);
-	const inputOverride = asRecord(value.inputOverride);
-	const types = [...Object.keys(data), ...Object.keys(inputOverride)];
-	const source = asRecord(asArray(value.source)[0]);
-	const sourceNode = asString(source.previousNode);
+	const types = connectionTypes(value);
 	const error = asRecord(value.error);
 	const metadata = asRecord(value.metadata);
 	const subNodes = asRecord(metadata.subNodeExecutionData);
@@ -91,7 +92,7 @@ function readRun(node: string, run: number, value: unknown): NodeRun | undefined
 		const index = asNumber(entry.runIndex);
 		if (name === undefined || index === undefined) continue;
 		const action = asRecord(entry.action);
-		toolCalls.set(toolRunKey(name, index), readToolCall(action, action.metadata));
+		toolCalls.set(runKey(name, index), readToolCall(action, action.metadata));
 	}
 	const earlierToolCalls = asArray(asRecord(subNodes.metadata).previousRequests)
 		.map(asRecord)
@@ -100,6 +101,7 @@ function readRun(node: string, run: number, value: unknown): NodeRun | undefined
 			return { ...readToolCall(action, step), input: action.toolInput };
 		});
 
+	const mainOutputs = asArray(asRecord(value.data).main).map(asArray);
 	return {
 		node,
 		run,
@@ -108,23 +110,27 @@ function readRun(node: string, run: number, value: unknown): NodeRun | undefined
 		durationMs,
 		order: asNumber(value.executionIndex) ?? 0,
 		resumed: metadata.nodeWasResumed === true,
-		source:
-			sourceNode === undefined
-				? undefined
-				: { node: sourceNode, run: asNumber(source.previousNodeRun) ?? 0 },
 		error: isRecord(value.error)
 			? { name: asString(error.name) ?? 'Error', message: asString(error.message) ?? '' }
 			: undefined,
-		input: itemsOf(inputOverride).map((item) => asRecord(item).json),
-		output: itemsOf(data),
+		input: itemsOf(value.inputOverride).map((item) => asRecord(item).json),
+		output: itemsOf(value.data),
+		mainOutputs,
 		tracing: asRecord(metadata.tracing),
 		toolCalls,
 		earlierToolCalls,
 	};
 }
 
+/** The sub-node runs of each node run, and the node runs that have one that cannot be read. */
+interface Calls {
+	runs: Map<string, NodeRun[]>;
+	unreadable: Set<string>;
+}
+
 export class RunData {
-	private readonly cache = new Map<string, NodeRun[]>();
+	private readonly cache = new Map<string, Array<NodeRun | undefined>>();
+	private calls?: Calls;
 
 	private constructor(private readonly nodes: Record<string, unknown>) {}
 
@@ -139,43 +145,78 @@ export class RunData {
 		return Object.prototype.hasOwnProperty.call(this.nodes, node);
 	}
 
-	/** The readable runs of a node, in run order. */
-	runs(node: string): NodeRun[] {
+	/** The runs of a node by run index; `undefined` where a run cannot be read. */
+	runs(node: string): Array<NodeRun | undefined> {
 		let runs = this.cache.get(node);
 		if (runs === undefined) {
-			runs = asArray(this.nodes[node]).flatMap((value, run) => readRun(node, run, value) ?? []);
+			runs = asArray(this.nodes[node]).map((value, run) => readRun(node, run, value));
 			this.cache.set(node, runs);
 		}
 		return runs;
 	}
 
-	/** The sub-node runs that one node run called, oldest first. */
+	/** The sub-node runs that one node run called, oldest first. Never a node of the main flow. */
 	calledBy(caller: NodeRun): NodeRun[] {
-		return Object.keys(this.nodes)
-			.flatMap((node) => this.runs(node))
-			.filter((run) => run !== caller && this.isCaller(caller, run))
-			.sort((a, b) => a.startMs - b.startMs || a.order - b.order);
+		this.calls ??= this.indexCalls();
+		return this.calls.runs.get(runKey(caller.node, caller.run)) ?? [];
+	}
+
+	hasUnreadableCall(caller: NodeRun): boolean {
+		this.calls ??= this.indexCalls();
+		return this.calls.unreadable.has(runKey(caller.node, caller.run));
+	}
+
+	private indexCalls(): Calls {
+		const calls: Calls = { runs: new Map(), unreadable: new Set() };
+		for (const node of Object.keys(this.nodes)) {
+			asArray(this.nodes[node]).forEach((value, index) => {
+				const record = asRecord(value);
+				const types = connectionTypes(record);
+				if (types.includes('main')) return;
+				const source = asRecord(asArray(record.source)[0]);
+				const caller = asString(source.previousNode);
+				if (caller === undefined) return;
+				const run = this.runs(node)[index];
+				const callerRun = run?.resumed
+					? this.firstRunAfter(caller, run.order)
+					: (asNumber(source.previousNodeRun) ?? 0);
+				if (callerRun === undefined) return;
+				const key = runKey(caller, callerRun);
+				if (!run || !types.some((type) => type.startsWith('ai_'))) {
+					calls.unreadable.add(key);
+					return;
+				}
+				const list = calls.runs.get(key);
+				if (list) list.push(run);
+				else calls.runs.set(key, [run]);
+			});
+		}
+		for (const list of calls.runs.values()) {
+			list.sort((a, b) => a.startMs - b.startMs || a.order - b.order);
+		}
+		return calls;
 	}
 
 	/**
-	 * A sub-node run names its caller and the run of the caller. n8n writes a wrong run number on a
-	 * sub-agent that went on after its tools: its caller is then the first run of the named node that
-	 * finished after it.
+	 * n8n writes a wrong caller run on a sub-agent that went on after its tools: its caller is then
+	 * the first run of the named node that finished after it.
 	 */
-	private isCaller(caller: NodeRun, run: NodeRun): boolean {
-		if (run.source?.node !== caller.node) return false;
-		if (!run.resumed) return run.source.run === caller.run;
-		return this.runs(caller.node).find((entry) => entry.order > run.order) === caller;
+	private firstRunAfter(node: string, order: number): number | undefined {
+		return this.runs(node).find((entry) => entry !== undefined && entry.order > order)?.run;
+	}
+
+	private record(node: string, run: number): Record<string, unknown> {
+		return asRecord(asArray(this.nodes[node])[run]);
 	}
 
 	private mainOutput(node: string, run: number, output: number): unknown[] {
-		const value = asRecord(asArray(this.nodes[node])[run]);
-		return asArray(asArray(asRecord(value.data).main)[output]);
+		return asArray(asArray(asRecord(this.record(node, run).data).main)[output]);
 	}
 
 	/**
 	 * Index, among the input items of the agent run, of the item behind the current input item.
-	 * Follows `pairedItem` back through the nodes between the agent and the current node.
+	 * Follows `pairedItem` back through the nodes between the agent and the current node, and gives
+	 * up where the link is not certain.
 	 */
 	agentItemIndex(from: ISourceData, itemIndex: number, agent: NodeRun): number | undefined {
 		let node = from.previousNode;
@@ -184,17 +225,27 @@ export class RunData {
 		let index = itemIndex;
 		for (let depth = 0; depth < 100; depth++) {
 			const item = asRecord(this.mainOutput(node, run, output)[index]);
-			const paired = asRecord(asArray(item.pairedItem)[0] ?? item.pairedItem);
-			const previous = asNumber(item.pairedItem) ?? asNumber(paired.item);
+			const links = Array.isArray(item.pairedItem) ? item.pairedItem : [item.pairedItem];
+			if (links.length !== 1) return undefined;
+			const paired = asRecord(links[0]);
+			const previous = asNumber(links[0]) ?? asNumber(paired.item);
 			if (previous === undefined) return undefined;
 			if (node === agent.node) return run === agent.run ? previous : undefined;
-			const value = asRecord(asArray(this.nodes[node])[run]);
-			const source = asRecord(asArray(value.source)[asNumber(paired.input) ?? 0]);
+			const record = this.record(node, run);
+			const source = asRecord(asArray(record.source)[asNumber(paired.input) ?? 0]);
 			const sourceNode = asString(source.previousNode);
 			if (sourceNode === undefined) return undefined;
 			node = sourceNode;
 			run = asNumber(source.previousNodeRun) ?? 0;
 			output = asNumber(source.previousNodeOutput) ?? 0;
+			// The source of a node that went on after its tools has a wrong run and output.
+			if (asRecord(record.metadata).nodeWasResumed === true) {
+				const outputs = asArray(asRecord(this.record(node, 0).data).main).map(asArray);
+				const filled = outputs.flatMap((items, at) => (items.length > 0 ? [at] : []));
+				if (asArray(this.nodes[node]).length !== 1 || filled.length !== 1) return undefined;
+				run = 0;
+				output = filled[0];
+			}
 			index = previous;
 		}
 		return undefined;

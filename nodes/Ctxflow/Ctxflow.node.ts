@@ -1,18 +1,22 @@
 import {
 	NodeConnectionTypes,
 	NodeOperationError,
+	type IDataObject,
 	type IExecuteFunctions,
 	type INodeExecutionData,
 	type INodeType,
 	type INodeTypeDescription,
 } from 'n8n-workflow';
 
+import { isAgent, nodeExists } from './agentNode';
+import { CallGraph } from './callGraph';
 import { properties } from './description';
 import { encodeSpan } from './otlp';
+import { Parameters } from './parameters';
 import { RunData } from './runData';
 import { CREDENTIAL, sendTraces } from './send';
 import { buildTurn, type AgentRun, type Turn } from './turn';
-import { asString, asText } from './values';
+import { asString } from './values';
 
 /** Whether the redaction policy of the workflow applies to this execution. */
 function isRedacted(context: IExecuteFunctions): boolean {
@@ -22,8 +26,8 @@ function isRedacted(context: IExecuteFunctions): boolean {
 		policy === 'all' ||
 		(policy === 'non-manual' && !manual) ||
 		(policy === 'manual-only' && manual) ||
-		// Also covers a policy that the instance or a sub-workflow imposes.
-		context.isConsoleOutputRedacted()
+		// Also covers a policy that the instance or a sub-workflow imposes. Older n8n has no method.
+		(typeof context.isConsoleOutputRedacted === 'function' && context.isConsoleOutputRedacted())
 	);
 }
 
@@ -33,56 +37,69 @@ function isRedacted(context: IExecuteFunctions): boolean {
  */
 function findAgentRun(
 	context: IExecuteFunctions,
-	data: RunData,
+	graph: CallGraph,
 	agentName: string,
 	itemIndex: number,
 ): AgentRun | undefined {
 	const source = context.getInputSourceData();
-	const runs = data.runs(agentName);
+	const runs = graph.data.runs(agentName);
 	const run =
-		source.previousNode === agentName
-			? runs.find((entry) => entry.run === (source.previousNodeRun ?? 0))
-			: runs[runs.length - 1];
+		runs[source.previousNode === agentName ? (source.previousNodeRun ?? 0) : runs.length - 1];
 	if (!run) return undefined;
-	// An agent run gives one item for each item it received.
-	const itemCount = Math.max(run.output.length, 1);
-	const traced = data.agentItemIndex(source, itemIndex, run);
-	const position = itemIndex < itemCount ? itemIndex : undefined;
-	return { data, run, itemCount, itemIndex: itemCount === 1 ? 0 : (traced ?? position) };
+	// An agent gives one item, on one of its outputs, for each item it received.
+	const itemCount = run.mainOutputs.reduce((count, items) => count + items.length, 0);
+	const index =
+		itemCount > 1 ? graph.data.agentItemIndex(source, itemIndex, run) : /* the only item */ 0;
+	return { graph, run, itemCount, itemIndex: index };
 }
 
+/** The turn of one item, or `undefined` when the agent did not run in this execution. */
 function recordTurn(
 	context: IExecuteFunctions,
-	data: RunData | undefined,
+	graph: CallGraph | undefined,
 	item: INodeExecutionData,
 	itemIndex: number,
-): Turn {
-	const parameter = (name: string, fallback: string | boolean = '') =>
-		context.getNodeParameter(name, itemIndex, fallback);
-	const fail = (message: string) =>
-		new NodeOperationError(context.getNode(), message, { itemIndex });
-
-	const agentName = asText(parameter('agentNode'));
-	if (agentName === '' || (data && !data.has(agentName))) {
-		throw fail(
-			`AI Agent Node: the node "${agentName}" does not exist or did not run in this execution`,
+): Turn | undefined {
+	const parameters = new Parameters(context, itemIndex);
+	const agentName = parameters.text('agentNode');
+	if (
+		agentName === '' ||
+		(!graph?.data.has(agentName) && !nodeExists(context, agentName, itemIndex))
+	) {
+		throw new NodeOperationError(
+			context.getNode(),
+			agentName === ''
+				? 'AI Agent Node is empty: set it to the name of your AI Agent node'
+				: `AI Agent Node: the node "${agentName}" does not exist in the workflow`,
+			{ itemIndex },
 		);
 	}
-	const question = asText(parameter('question'));
-	if (question.trim() === '') throw fail('Question is empty');
+	if (graph && !graph.data.has(agentName)) return undefined;
 
+	const sendText = parameters.read('options.sendText', true);
+	const documentIdField = parameters.read('options.documentIdField', 'source');
+	if (sendText.failed)
+		parameters.warnings.push('Send Text: its expression failed, no text is sent');
+	if (documentIdField.failed) {
+		parameters.warnings.push('Document ID Field: its expression failed, "source" is used');
+	}
+	const question = parameters.text('question');
+	if (question.trim() === '') parameters.warnings.push('Question is empty');
+	const answer = parameters.text('answer');
 	const redacted = isRedacted(context);
-	const tools = context.getParentNodes(agentName, { connectionType: NodeConnectionTypes.AiTool });
+	if (redacted) parameters.warnings.push('The workflow redacts execution data: no text is sent');
+
 	const workflow = context.getWorkflow();
+	const tools = context.getParentNodes(agentName, { connectionType: NodeConnectionTypes.AiTool });
 	const turn = buildTurn(
 		{
 			agentName,
 			question,
-			answer: asText(parameter('answer')),
-			conversationId: asText(parameter('conversationId')),
-			endUserId: asText(parameter('options.endUserId')),
-			sendText: parameter('options.sendText', true) !== false && !redacted,
-			documentIdField: asString(parameter('options.documentIdField', 'source')) ?? 'source',
+			answer,
+			conversationId: parameters.optionalText('conversationId', 'Conversation ID'),
+			endUserId: parameters.optionalText('options.endUserId', 'End User ID'),
+			sendText: !sendText.failed && sendText.value !== false && !redacted,
+			documentIdField: asString(documentIdField.value) ?? 'source',
 			execution: {
 				'n8n.workflow.id': workflow.id,
 				'n8n.workflow.name': workflow.name,
@@ -91,10 +108,32 @@ function recordTurn(
 			toolTypes: new Map(tools.map((tool) => [tool.name, tool.type])),
 			item: item.json,
 		},
-		data && findAgentRun(context, data, agentName, itemIndex),
+		() => graph && findAgentRun(context, graph, agentName, itemIndex),
+		isAgent(context, agentName)
+			? undefined
+			: `"${agentName}" is not an AI Agent: set AI Agent Node to the name of your AI Agent node`,
 	);
-	if (redacted) turn.warnings.push('The workflow redacts execution data: no text is sent');
+	if (!turn.failed && answer.trim() === '') parameters.warnings.push('Answer is empty');
+	turn.warnings.push(...parameters.warnings);
 	return turn;
+}
+
+function readRunData(context: IExecuteFunctions): CallGraph | undefined {
+	try {
+		const data = RunData.read(context);
+		return data && new CallGraph(data);
+	} catch {
+		return undefined;
+	}
+}
+
+/** The input item, unchanged, with what happened to its turn. */
+function withResult(
+	item: INodeExecutionData,
+	index: number,
+	result: IDataObject,
+): INodeExecutionData {
+	return { ...item, json: { ...item.json, ctxflow: result }, pairedItem: { item: index } };
 }
 
 export class Ctxflow implements INodeType {
@@ -118,46 +157,47 @@ export class Ctxflow implements INodeType {
 
 	async execute(this: IExecuteFunctions): Promise<INodeExecutionData[][]> {
 		const items = this.getInputData();
-		const data = RunData.read(this);
+		const graph = readRunData(this);
 		const output: INodeExecutionData[] = [];
 		const recorded: Array<{ turn: Turn; index: number }> = [];
 
 		for (let index = 0; index < items.length; index++) {
 			const item = items[index];
 			try {
-				recorded.push({ turn: recordTurn(this, data, item, index), index });
-				output[index] = { ...item, pairedItem: { item: index } };
-			} catch (error) {
-				if (!this.continueOnFail()) {
-					const cause = error instanceof Error ? error : String(error);
-					throw new NodeOperationError(this.getNode(), cause, { itemIndex: index });
+				const turn = recordTurn(this, graph, item, index);
+				if (turn) recorded.push({ turn, index });
+				else {
+					output[index] = withResult(item, index, {
+						sent: false,
+						warning: 'The AI Agent did not run in this execution: nothing is sent',
+					});
 				}
-				const message = error instanceof Error ? error.message : String(error);
-				output[index] = { json: { ...item.json, error: message }, pairedItem: { item: index } };
+			} catch (error) {
+				const cause = error instanceof Error ? error : new Error(String(error));
+				const failure = new NodeOperationError(this.getNode(), cause, { itemIndex: index });
+				if (!this.continueOnFail()) throw failure;
+				// No `error` on the item: n8n would replace its data with the message.
+				output[index] = withResult(item, index, { sent: false, warning: failure.message });
 			}
 		}
 
 		const failures = await sendTraces(
 			this,
 			recorded.map(({ turn }) => turn.spans.map(encodeSpan)),
-			'n8n',
 		);
 		recorded.forEach(({ turn, index }, position) => {
 			const failure = failures[position];
 			const warnings = failure === undefined ? turn.warnings : [failure, ...turn.warnings];
-			output[index].json = {
-				...output[index].json,
-				ctxflow: {
-					traceId: turn.traceId,
-					spanId: turn.spanId,
-					sent: failure === undefined,
-					...(warnings.length > 0 && { warning: warnings.join('; ') }),
-				},
-			};
+			output[index] = withResult(items[index], index, {
+				traceId: turn.traceId,
+				spanId: turn.spanId,
+				sent: failure === undefined,
+				...(warnings.length > 0 && { warning: warnings.join('; ') }),
+			});
 		});
 
 		const failed = failures.filter((failure) => failure !== undefined);
-		if (failed.length > 0) {
+		if (failed.length > 0 && typeof this.addExecutionHints === 'function') {
 			this.addExecutionHints({
 				message: `${failed.length} of ${recorded.length} turns were not sent to ctxflow. ${failed[0]}`,
 				type: 'warning',

@@ -4,30 +4,46 @@ import type { IDataObject, IExecuteFunctions } from 'n8n-workflow';
 import { normalizeBaseUrl } from './baseUrl';
 import { groupBySize, traceRequest } from './otlp';
 import { PACKAGE_NAME, PACKAGE_VERSION } from './packageInfo';
-import { asRecord, asString } from './values';
+import { asNumber, asRecord, asString, isRecord } from './values';
 
 export const CREDENTIAL = 'ctxflowApi';
+const SERVICE_NAME = 'n8n';
+/** For all the requests of one execution of the node together. */
 const TIMEOUT_MS = 10_000;
 // Below 4 MB with room for the envelope of the request.
 const MAX_SPAN_BYTES = 4_000_000 - 1_000;
 
-function failureReason(error: unknown, apiKey: string): string {
+interface Failure {
+	reason: string;
+	/** ctxflow did not answer, so the other requests are not tried. */
+	unreachable?: boolean;
+}
+
+function requestFailure(error: unknown): Failure {
 	const details = asRecord(error);
 	// `httpCode` also holds codes such as ECONNREFUSED when no answer came.
 	const status = Number(details.httpCode ?? asRecord(details.response).status);
-	const message = !(status > 0)
-		? `ctxflow could not be reached: ${asString(details.message) ?? 'unknown error'}`
-		: status === 401
-			? 'ctxflow refused the Ingest Key (HTTP 401)'
-			: `ctxflow answered HTTP ${status}: ${asString(details.message) ?? ''}`;
-	return apiKey === '' ? message : message.split(apiKey).join('***');
+	const message = asString(details.message) ?? 'unknown error';
+	if (!(status > 0)) {
+		return { reason: `ctxflow could not be reached: ${message}`, unreachable: true };
+	}
+	if (status === 401) return { reason: 'ctxflow refused the Ingest Key (HTTP 401)' };
+	return { reason: `ctxflow answered HTTP ${status}: ${message}` };
 }
 
-function rejection(response: unknown): string | undefined {
-	const partial = asRecord(asRecord(response).partialSuccess);
+/** ctxflow accepted the spans only with a 2xx answer that is an OTLP/JSON object. */
+function answerFailure(response: unknown): Failure | undefined {
+	const { statusCode, body } = asRecord(response);
+	const status = asNumber(statusCode) ?? 0;
+	if (status < 200 || status >= 300) return { reason: `ctxflow answered HTTP ${status}` };
+	if (!isRecord(body)) {
+		return { reason: 'The answer is not an OTLP response: check the Server URL' };
+	}
+	const partial = asRecord(body.partialSuccess);
 	const rejected = Number(partial.rejectedSpans ?? 0);
 	if (!(rejected > 0)) return undefined;
-	return `ctxflow refused ${rejected} spans: ${asString(partial.errorMessage) ?? 'no reason given'}`;
+	const reason = asString(partial.errorMessage) ?? 'no reason given';
+	return { reason: `ctxflow refused ${rejected} spans: ${reason}` };
 }
 
 /**
@@ -37,38 +53,61 @@ function rejection(response: unknown): string | undefined {
 export async function sendTraces(
 	context: IExecuteFunctions,
 	traces: IDataObject[][],
-	serviceName: string,
 ): Promise<Array<string | undefined>> {
+	if (traces.length === 0) return [];
+	let apiKey: string;
+	let url: string;
+	try {
+		const credentials = await context.getCredentials(CREDENTIAL);
+		apiKey = asString(credentials.apiKey) ?? '';
+		url = `${normalizeBaseUrl(asString(credentials.baseUrl) ?? '')}/v1/traces`;
+	} catch {
+		return traces.map(() => 'The ctxflow credential could not be read');
+	}
+
 	const failures: Array<string | undefined> = traces.map(() => undefined);
-	if (traces.length === 0) return failures;
-	const credentials = await context.getCredentials(CREDENTIAL);
-	const apiKey = asString(credentials.apiKey) ?? '';
-	const url = `${normalizeBaseUrl(asString(credentials.baseUrl) ?? '')}/v1/traces`;
+	// n8n replaces the abort signal of a request with its own, so the deadline is raced.
+	const deadline = AbortSignal.timeout(TIMEOUT_MS);
+	const expired = new Promise<never>((_, reject) => {
+		deadline.addEventListener('abort', () =>
+			reject(new Error(`no answer in ${TIMEOUT_MS / 1000} seconds`)),
+		);
+	});
+	// Handled also when no request gets as far as waiting for it.
+	expired.catch(() => undefined);
+	let unreachable: Failure | undefined;
 
 	for (const group of groupBySize(traces, MAX_SPAN_BYTES)) {
-		let failure: string | undefined;
-		try {
-			const response: unknown = await context.helpers.httpRequestWithAuthentication.call(
-				context,
-				CREDENTIAL,
-				{
-					method: 'POST',
-					url,
-					headers: { 'user-agent': `${PACKAGE_NAME}/${PACKAGE_VERSION}` },
-					body: traceRequest(
-						group.flatMap((index) => traces[index]),
-						serviceName,
-						{ name: PACKAGE_NAME, version: PACKAGE_VERSION },
-					),
-					json: true,
-					timeout: TIMEOUT_MS,
-				},
-			);
-			failure = rejection(response);
-		} catch (error) {
-			failure = failureReason(error, apiKey);
+		let failure = unreachable;
+		if (!failure) {
+			try {
+				const request: Promise<unknown> = context.helpers.httpRequestWithAuthentication.call(
+					context,
+					CREDENTIAL,
+					{
+						method: 'POST',
+						url,
+						headers: { 'user-agent': `${PACKAGE_NAME}/${PACKAGE_VERSION}` },
+						body: traceRequest(
+							group.flatMap((index) => traces[index]),
+							SERVICE_NAME,
+							{ name: PACKAGE_NAME, version: PACKAGE_VERSION },
+						),
+						json: true,
+						timeout: TIMEOUT_MS,
+						disableFollowRedirect: true,
+						returnFullResponse: true,
+					},
+				);
+				failure = answerFailure(await Promise.race([request, expired]));
+			} catch (error) {
+				failure = requestFailure(error);
+			}
+			if (failure?.unreachable) unreachable = failure;
 		}
-		for (const index of group) failures[index] = failure;
+		if (!failure) continue;
+		const reason = apiKey === '' ? failure.reason : failure.reason.split(apiKey).join('***');
+		for (const index of group) failures[index] = reason;
 	}
 	return failures;
 }
