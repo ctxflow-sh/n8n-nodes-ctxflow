@@ -157,6 +157,9 @@ setting of the workflow applies to the execution.
 - With AI Agent versions before 3, n8n does not always say which run of the agent called a tool. The
   node tells it from the times of the runs, and leaves the call out with a `warning` when two runs of
   the agent overlap.
+- With versions of the AI Agent before 3, do not connect one tool node both to an agent and to its
+  sub-agent. n8n mixes the records of their calls, so a call can appear under the wrong one of the
+  two. Use a copy of the tool node for each.
 - Documents are recognized only for vector store nodes used directly as a tool of the agent, with
   their metadata included.
 - What happens inside another workflow that a tool calls is not sent.
