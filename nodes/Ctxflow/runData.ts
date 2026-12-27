@@ -132,13 +132,19 @@ export class RunData {
 	private readonly cache = new Map<string, Array<NodeRun | undefined>>();
 	private calls?: Calls;
 
-	private constructor(private readonly nodes: Record<string, unknown>) {}
+	private constructor(
+		private readonly nodes: Record<string, unknown>,
+		/** The connections of the workflow by source node. */
+		private readonly connections: Record<string, unknown>,
+	) {}
 
 	/** The run data of the current execution, or `undefined` when it is not available. */
 	static read(context: IExecuteFunctions): RunData | undefined {
 		const executionData: unknown = Reflect.get(context, 'runExecutionData');
 		const nodes = asRecord(asRecord(executionData).resultData).runData;
-		return isRecord(nodes) ? new RunData(nodes) : undefined;
+		const workflow: unknown = Reflect.get(context, 'workflow');
+		const connections = asRecord(asRecord(workflow).connectionsBySourceNode);
+		return isRecord(nodes) ? new RunData(nodes, connections) : undefined;
 	}
 
 	has(node: string): boolean {
@@ -174,12 +180,26 @@ export class RunData {
 				const types = connectionTypes(record);
 				if (types.includes('main')) return;
 				const source = asRecord(asArray(record.source)[0]);
-				const caller = asString(source.previousNode);
-				if (caller === undefined) return;
+				const named = asString(source.previousNode);
+				if (named === undefined) return;
 				const run = this.runs(node)[index];
-				const callerRun = run?.resumed
-					? this.firstRunAfter(caller, run.order)
+				let caller = named;
+				let callerRun = run?.resumed
+					? this.firstRunAfter(named, run.order)
 					: (asNumber(source.previousNodeRun) ?? 0);
+				if (!this.has(named)) {
+					const behind = this.callersBehind(named);
+					if (behind.size !== 1 || this.runCount([...behind][0]) !== 1) {
+						for (const name of behind) {
+							for (let at = 0; at < this.runCount(name); at++) {
+								calls.unreadable.add(runKey(name, at));
+							}
+						}
+						return;
+					}
+					[caller] = behind;
+					callerRun = 0;
+				}
 				if (callerRun === undefined) return;
 				const key = runKey(caller, callerRun);
 				if (!run || !types.some((type) => type.startsWith('ai_'))) {
@@ -197,20 +217,35 @@ export class RunData {
 		return calls;
 	}
 
+	private runCount(node: string): number {
+		return asArray(this.nodes[node]).length;
+	}
+
+	/**
+	 * The nodes that use, directly or through other sub-nodes without runs, a sub-node that has none,
+	 * such as a Model Selector between an agent and its models. An agent that did not run counts.
+	 */
+	private callersBehind(node: string, seen = new Set<string>()): Set<string> {
+		seen.add(node);
+		const callers = new Set<string>();
+		const targets = Object.entries(asRecord(this.connections[node]))
+			.filter(([type]) => type.startsWith('ai_'))
+			.flatMap(([, outputs]) => asArray(outputs).flatMap(asArray))
+			.map((target) => asString(asRecord(target).node));
+		for (const name of targets) {
+			if (name === undefined || seen.has(name)) continue;
+			const further = this.has(name) ? new Set<string>() : this.callersBehind(name, seen);
+			for (const caller of further.size > 0 ? further : [name]) callers.add(caller);
+		}
+		return callers;
+	}
+
 	/**
 	 * n8n writes a wrong caller run on a sub-agent that went on after its tools: its caller is then
 	 * the first run of the named node that finished after it.
 	 */
 	private firstRunAfter(node: string, order: number): number | undefined {
 		return this.runs(node).find((entry) => entry !== undefined && entry.order > order)?.run;
-	}
-
-	private record(node: string, run: number): Record<string, unknown> {
-		return asRecord(asArray(this.nodes[node])[run]);
-	}
-
-	private mainOutput(node: string, run: number, output: number): unknown[] {
-		return asArray(asArray(asRecord(this.record(node, run).data).main)[output]);
 	}
 
 	/**
@@ -224,28 +259,22 @@ export class RunData {
 		let output = from.previousNodeOutput ?? 0;
 		let index = itemIndex;
 		for (let depth = 0; depth < 100; depth++) {
-			const item = asRecord(this.mainOutput(node, run, output)[index]);
+			const item = asRecord(this.runs(node)[run]?.mainOutputs[output]?.[index]);
 			const links = Array.isArray(item.pairedItem) ? item.pairedItem : [item.pairedItem];
 			if (links.length !== 1) return undefined;
 			const paired = asRecord(links[0]);
 			const previous = asNumber(links[0]) ?? asNumber(paired.item);
 			if (previous === undefined) return undefined;
 			if (node === agent.node) return run === agent.run ? previous : undefined;
-			const record = this.record(node, run);
+			const record = asRecord(asArray(this.nodes[node])[run]);
+			// The source of a node that went on after its tools has a wrong run and output.
+			if (asRecord(record.metadata).nodeWasResumed === true) return undefined;
 			const source = asRecord(asArray(record.source)[asNumber(paired.input) ?? 0]);
 			const sourceNode = asString(source.previousNode);
 			if (sourceNode === undefined) return undefined;
 			node = sourceNode;
 			run = asNumber(source.previousNodeRun) ?? 0;
 			output = asNumber(source.previousNodeOutput) ?? 0;
-			// The source of a node that went on after its tools has a wrong run and output.
-			if (asRecord(record.metadata).nodeWasResumed === true) {
-				const outputs = asArray(asRecord(this.record(node, 0).data).main).map(asArray);
-				const filled = outputs.flatMap((items, at) => (items.length > 0 ? [at] : []));
-				if (asArray(this.nodes[node]).length !== 1 || filled.length !== 1) return undefined;
-				run = 0;
-				output = filled[0];
-			}
 			index = previous;
 		}
 		return undefined;
