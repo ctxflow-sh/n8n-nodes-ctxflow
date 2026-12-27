@@ -10,6 +10,7 @@ import { freePort } from './http.mts';
 export const PACKAGE_NAME = '@ctxflow/n8n-nodes-observer';
 const START_TIMEOUT_MS = 90_000;
 const STOP_TIMEOUT_MS = 10_000;
+const WEBHOOK_TIMEOUT_MS = 15_000;
 
 export interface Reference {
   id: string;
@@ -136,12 +137,20 @@ export async function startN8n(options: { binary: string; packageDir: string }):
       await rest(`/workflows/${created.id}/activate`, { versionId: created.versionId });
     },
     async webhook(path, body) {
-      const response = await fetch(`${url}/webhook/${path}`, {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify(body),
-        signal: AbortSignal.timeout(45_000),
-      });
+      // n8n registers a webhook shortly after the activation. A 404 means that nothing ran.
+      const deadline = Date.now() + WEBHOOK_TIMEOUT_MS;
+      let response: Response;
+      for (;;) {
+        response = await fetch(`${url}/webhook/${path}`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify(body),
+          signal: AbortSignal.timeout(45_000),
+        });
+        if (response.status !== 404 || Date.now() > deadline) break;
+        await response.body?.cancel();
+        await sleep(100);
+      }
       const text = await response.text();
       if (!response.ok) {
         throw new Error(`webhook ${path}: ${response.status} ${text.slice(0, 500)}\n${log.slice(-2000)}`);
