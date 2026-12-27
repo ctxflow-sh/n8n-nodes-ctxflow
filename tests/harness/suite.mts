@@ -41,6 +41,8 @@ const WORKFLOWS: Record<string, AgentShape> = {
   sub: { subAgent: true },
   fail: { continueOnFail: true },
   secret: { calculator: true, store: 'kb', sendText: false, systemMessage: 'SENTINEL-SYSTEM' },
+  toolarg: { lookup: true, sendText: false },
+  nosendtext: { calculator: true, store: 'kb', sendText: '={{ $json.missing }}', systemMessage: 'SENTINEL-SYSTEM' },
   secretfail: { continueOnFail: true, sendText: false },
   badkey: { calculator: true, credential: 'bad' },
   down: { calculator: true, credential: 'down' },

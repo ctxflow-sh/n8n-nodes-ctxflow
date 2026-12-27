@@ -3,7 +3,7 @@
  *
  * A tag `#<n>` in the last user message marks an item: tool arguments, answer and token
  * counts depend on it, so that each turn can be told apart in ctxflow.
- * A message with `boom` is refused.
+ * A message with `boom` is refused. With `twice` the tools are called in two rounds.
  */
 import type { ServerResponse } from 'node:http';
 import { listen, readBody, type LocalServer } from './http.mts';
@@ -55,7 +55,9 @@ function textOf(message: ChatMessage | undefined): string {
   return (content ?? []).map((part) => part.text ?? '').join('');
 }
 
-function argumentsOf(tool: string, tag: number): string {
+function argumentsOf(tool: string, tag: number, round: number): string {
+  // An argument called `tool`, which must not be taken for the name of the tool.
+  if (/lookup/i.test(tool)) return JSON.stringify({ tool: `SENTINEL-TOOL-ARG-${round}` });
   if (/calculator/i.test(tool)) return JSON.stringify({ input: `${tag}+${CALCULATOR_OFFSET}` });
   if (/researcher/i.test(tool)) return JSON.stringify({ input: `research #${tag + 1000}` });
   return JSON.stringify({ input: `SENTINEL-ARGS warranty #${tag}` });
@@ -77,7 +79,10 @@ function chat(request: ChatRequest, response: ServerResponse): void {
   const lastUser = textOf(messages.findLast((message) => message.role === 'user'));
   const tag = Number(/#(\d+)/.exec(lastUser)?.[1] ?? 0);
   const tools = (request.tools ?? []).map((tool) => tool.function.name);
-  const callTools = tools.length > 0 && messages.at(-1)?.role !== 'tool';
+  const lastUserAt = messages.findLastIndex((message) => message.role === 'user');
+  const round = messages.slice(lastUserAt + 1).filter((message) => message.role === 'tool').length;
+  const rounds = lastUser.includes('twice') ? 2 : 1;
+  const callTools = tools.length > 0 && round < rounds;
   const usage = usageOf(request.model, tag)[callTools ? 'tools' : 'answer'];
   const message = callTools
     ? {
@@ -85,9 +90,9 @@ function chat(request: ChatRequest, response: ServerResponse): void {
         content: null,
         tool_calls: tools.map((name, index) => ({
           index,
-          id: `call_${tag}_${index}`,
+          id: `call_${tag}_${index}_${round}`,
           type: 'function',
-          function: { name, arguments: argumentsOf(name, tag) },
+          function: { name, arguments: argumentsOf(name, tag, round) },
         })),
       }
     : { role: 'assistant', content: answerOf(tag) };
@@ -135,12 +140,20 @@ function embeddings(request: ChatRequest, response: ServerResponse): void {
 export interface StubModel extends LocalServer {
   /** Bodies of the chat requests, in order. */
   chats: ChatRequest[];
+  /** Paths, with query, that the HTTP Request Tool asked for. */
+  lookups: string[];
 }
 
 export async function startStubModel(): Promise<StubModel> {
   const chats: ChatRequest[] = [];
+  const lookups: string[] = [];
   const server = await listen(async (request, response) => {
     if (request.method === 'GET') {
+      if (request.url?.includes('/lookup')) {
+        lookups.push(request.url);
+        send(response, 200, { found: true });
+        return;
+      }
       send(response, 200, {
         object: 'list',
         data: [MODEL, SUB_MODEL].map((id) => ({ id, object: 'model' })),
@@ -155,5 +168,5 @@ export async function startStubModel(): Promise<StubModel> {
     chats.push(body);
     setTimeout(() => chat(body, response), MODEL_DELAY_MS);
   });
-  return { ...server, url: `${server.url}/v1`, chats };
+  return { ...server, url: `${server.url}/v1`, chats, lookups };
 }
