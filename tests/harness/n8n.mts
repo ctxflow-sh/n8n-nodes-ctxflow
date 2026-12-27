@@ -1,0 +1,152 @@
+/** One n8n for the run, with the built package installed as a community package. */
+import { spawn, type ChildProcess } from 'node:child_process';
+import { once } from 'node:events';
+import { cp, mkdir, mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { setTimeout as sleep } from 'node:timers/promises';
+import { freePort } from './http.mts';
+
+export const PACKAGE_NAME = '@ctxflow/n8n-nodes-observer';
+const START_TIMEOUT_MS = 90_000;
+const STOP_TIMEOUT_MS = 10_000;
+
+export interface Reference {
+  id: string;
+  name: string;
+}
+
+export interface N8n {
+  createCredential(name: string, type: string, data: Record<string, unknown>): Promise<Reference>;
+  /** Create and activate a workflow. */
+  createWorkflow(workflow: Record<string, unknown>): Promise<void>;
+  /** Call a production webhook and return the items of the last node. */
+  webhook(path: string, body: unknown): Promise<Record<string, unknown>[]>;
+  stop(): Promise<void>;
+}
+
+/** Copy what a published package holds into the community node folder of n8n. */
+async function install(packageDir: string, userFolder: string): Promise<void> {
+  const target = join(userFolder, '.n8n', 'nodes', 'node_modules', PACKAGE_NAME);
+  await mkdir(target, { recursive: true });
+  await cp(join(packageDir, 'package.json'), join(target, 'package.json'));
+  await cp(join(packageDir, 'dist'), join(target, 'dist'), { recursive: true });
+}
+
+function signal(child: ChildProcess, name: NodeJS.Signals): void {
+  if (child.pid === undefined) return;
+  try {
+    // The group holds n8n and the runners it started.
+    process.kill(-child.pid, name);
+  } catch {
+    // Already gone.
+  }
+}
+
+export async function startN8n(options: { binary: string; packageDir?: string }): Promise<N8n> {
+  const userFolder = await mkdtemp(join(tmpdir(), 'ctxflow-n8n-test-'));
+  if (options.packageDir) await install(options.packageDir, userFolder);
+  const port = await freePort();
+  const brokerPort = await freePort();
+  const url = `http://127.0.0.1:${port}`;
+  let log = '';
+  // A closed list, so that no setting or key of the caller reaches n8n.
+  const child = spawn(options.binary, ['start'], {
+    detached: true,
+    stdio: ['ignore', 'pipe', 'pipe'],
+    env: {
+      PATH: process.env.PATH,
+      HOME: process.env.HOME,
+      TMPDIR: userFolder,
+      N8N_USER_FOLDER: userFolder,
+      N8N_PORT: String(port),
+      N8N_LISTEN_ADDRESS: '127.0.0.1',
+      N8N_RUNNERS_ENABLED: 'false',
+      N8N_RUNNERS_BROKER_PORT: String(brokerPort),
+      N8N_SECURE_COOKIE: 'false',
+      N8N_DIAGNOSTICS_ENABLED: 'false',
+      N8N_VERSION_NOTIFICATIONS_ENABLED: 'false',
+      N8N_TEMPLATES_ENABLED: 'false',
+      N8N_PERSONALIZATION_ENABLED: 'false',
+    },
+  });
+  const collect = (chunk: Buffer) => {
+    log = (log + chunk.toString()).slice(-20_000);
+  };
+  child.stdout?.on('data', collect);
+  child.stderr?.on('data', collect);
+  const exited = once(child, 'exit');
+  const killOnExit = () => signal(child, 'SIGKILL');
+  process.once('exit', killOnExit);
+
+  async function stop(): Promise<void> {
+    if (child.exitCode === null && child.signalCode === null) {
+      signal(child, 'SIGTERM');
+      const timer = setTimeout(() => signal(child, 'SIGKILL'), STOP_TIMEOUT_MS);
+      await exited;
+      clearTimeout(timer);
+    }
+    signal(child, 'SIGKILL');
+    process.off('exit', killOnExit);
+    await rm(userFolder, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+  }
+
+  let cookie = '';
+  async function rest<T>(path: string, body: unknown): Promise<T> {
+    const response = await fetch(`${url}/rest${path}`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', cookie },
+      body: JSON.stringify(body),
+    });
+    const text = await response.text();
+    if (!response.ok) throw new Error(`n8n POST ${path}: ${response.status} ${text.slice(0, 500)}`);
+    cookie = response.headers.getSetCookie()[0]?.split(';')[0] ?? cookie;
+    return (JSON.parse(text) as { data: T }).data;
+  }
+
+  try {
+    const deadline = Date.now() + START_TIMEOUT_MS;
+    for (;;) {
+      const ready = await fetch(`${url}/healthz/readiness`).then((r) => r.ok, () => false);
+      if (ready) break;
+      if (child.exitCode !== null || Date.now() > deadline) {
+        throw new Error(`n8n did not start:\n${log}`);
+      }
+      await sleep(250);
+    }
+    await rest('/owner/setup', {
+      email: 'owner@example.com',
+      firstName: 'Test',
+      lastName: 'Owner',
+      password: 'Test-password-1',
+    });
+  } catch (error) {
+    await stop();
+    throw error;
+  }
+
+  return {
+    stop,
+    async createCredential(name, type, data) {
+      const created = await rest<{ id: string }>('/credentials', { name, type, data });
+      return { id: created.id, name };
+    },
+    async createWorkflow(workflow) {
+      const created = await rest<{ id: string; versionId: string }>('/workflows', workflow);
+      await rest(`/workflows/${created.id}/activate`, { versionId: created.versionId });
+    },
+    async webhook(path, body) {
+      const response = await fetch(`${url}/webhook/${path}`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify(body),
+        signal: AbortSignal.timeout(45_000),
+      });
+      const text = await response.text();
+      if (!response.ok) {
+        throw new Error(`webhook ${path}: ${response.status} ${text.slice(0, 500)}\n${log.slice(-2000)}`);
+      }
+      return JSON.parse(text) as Record<string, unknown>[];
+    },
+  };
+}

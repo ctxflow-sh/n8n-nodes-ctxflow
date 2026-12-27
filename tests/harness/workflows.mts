@@ -1,0 +1,246 @@
+/** The workflows of the suite, as a user builds them around the ctxflow node. */
+import type { Reference } from './n8n.mts';
+import { MODEL, SUB_MODEL } from './stub-model.mts';
+
+const LANGCHAIN = '@n8n/n8n-nodes-langchain.';
+
+export interface WorkflowNode {
+  id: string;
+  name: string;
+  type: string;
+  typeVersion: number;
+  position: [number, number];
+  parameters: Record<string, unknown>;
+  [key: string]: unknown;
+}
+
+type Connections = Record<string, Record<string, { node: string; type: string; index: number }[][]>>;
+
+/** What a test sets on the ctxflow node. Everything else keeps its default. */
+export interface RecordSettings {
+  question: string;
+  conversationId: string;
+  options?: Record<string, unknown>;
+}
+
+export interface Bindings {
+  model: Reference;
+  modelUrl: string;
+  /** Build the node under test with the given credential. */
+  record(settings: RecordSettings, credential: string): WorkflowNode;
+}
+
+function node(
+  name: string,
+  type: string,
+  typeVersion: number,
+  parameters: Record<string, unknown>,
+  extra: Record<string, unknown> = {},
+): WorkflowNode {
+  const id = name.replaceAll(' ', '-').toLowerCase();
+  return { id, name, type, typeVersion, position: [0, 0], parameters, ...extra };
+}
+
+class Graph {
+  nodes: WorkflowNode[] = [];
+  connections: Connections = {};
+
+  add(...nodes: WorkflowNode[]): void {
+    this.nodes.push(...nodes);
+  }
+
+  link(from: string, to: string, type = 'main', output = 0): void {
+    const outputs = ((this.connections[from] ??= {})[type] ??= []);
+    while (outputs.length <= output) outputs.push([]);
+    outputs[output]?.push({ node: to, type, index: 0 });
+  }
+
+  build(name: string): Record<string, unknown> {
+    const { nodes, connections } = this;
+    return { name, nodes, connections, settings: { executionOrder: 'v1' } };
+  }
+}
+
+function webhook(path: string): WorkflowNode {
+  return node(
+    'Webhook',
+    'n8n-nodes-base.webhook',
+    2,
+    { httpMethod: 'POST', path, responseMode: 'lastNode', responseData: 'allEntries' },
+    { webhookId: path },
+  );
+}
+
+function splitOut(field: string): WorkflowNode {
+  return node('Split', 'n8n-nodes-base.splitOut', 1, { fieldToSplitOut: field, options: {} });
+}
+
+function model(bindings: Bindings, name: string, id: string): WorkflowNode {
+  return node(
+    name,
+    `${LANGCHAIN}lmChatOpenAi`,
+    1.3,
+    {
+      model: { __rl: true, mode: 'id', value: id },
+      responsesApiEnabled: false,
+      options: { baseURL: bindings.modelUrl, maxRetries: 0 },
+    },
+    { credentials: { openAiApi: bindings.model } },
+  );
+}
+
+function embeddings(bindings: Bindings): WorkflowNode {
+  return node(
+    'Embeddings',
+    `${LANGCHAIN}embeddingsOpenAi`,
+    1.2,
+    { options: { baseURL: bindings.modelUrl } },
+    { credentials: { openAiApi: bindings.model } },
+  );
+}
+
+function memoryKey(key: string): Record<string, unknown> {
+  return { __rl: true, mode: 'id', value: key };
+}
+
+/** Insert `body.docs` (`{ text, source }`) into an in-memory vector store, unsplit. */
+export function ingestWorkflow(bindings: Bindings, path: string, store: string): Record<string, unknown> {
+  const graph = new Graph();
+  graph.add(
+    webhook(path),
+    splitOut('body.docs'),
+    node('Store', `${LANGCHAIN}vectorStoreInMemory`, 1.3, {
+      mode: 'insert',
+      memoryKey: memoryKey(store),
+      clearStore: true,
+    }),
+    // The other splitters trim the text; the token splitter stores it as it is.
+    node('Loader', `${LANGCHAIN}documentDefaultDataLoader`, 1.1, {
+      jsonMode: 'expressionData',
+      jsonData: '={{ $json.text }}',
+      textSplittingMode: 'custom',
+      options: { metadata: { metadataValues: [{ name: 'source', value: '={{ $json.source }}' }] } },
+    }),
+    node('Splitter', `${LANGCHAIN}textSplitterTokenSplitter`, 1, { chunkSize: 100000, chunkOverlap: 0 }),
+    embeddings(bindings),
+  );
+  graph.link('Splitter', 'Loader', 'ai_textSplitter');
+  graph.link('Webhook', 'Split');
+  graph.link('Split', 'Store');
+  graph.link('Loader', 'Store', 'ai_document');
+  graph.link('Embeddings', 'Store', 'ai_embedding');
+  return graph.build(path);
+}
+
+export interface AgentShape {
+  /** One item from the webhook, several items in one agent run, or a loop of one item each. */
+  items?: 'one' | 'many' | 'loop';
+  calculator?: boolean;
+  /** In-memory vector store used as the tool `Policy_KB`. */
+  store?: string;
+  memory?: boolean;
+  /** AI Agent Tool `Researcher` with its own model and calculator. */
+  subAgent?: boolean;
+  systemMessage?: string;
+  continueOnFail?: boolean;
+  sendText?: boolean;
+  credential?: string;
+}
+
+/**
+ * Webhook, AI Agent and ctxflow. The body is `{ q, conversationId }`, or
+ * `{ items: [{ q, conversationId }] }` for several items.
+ */
+export function agentWorkflow(bindings: Bindings, path: string, shape: AgentShape): Record<string, unknown> {
+  const items = shape.items ?? 'one';
+  const graph = new Graph();
+  const input = { one: "$('Webhook').item.json.body", many: "$('Split').item.json", loop: "$('Split').item.json" }[items];
+  const options: Record<string, unknown> = { endUserId: 'user-42' };
+  if (shape.sendText === false) options.sendText = false;
+
+  graph.add(
+    webhook(path),
+    node(
+      'AI Agent',
+      `${LANGCHAIN}agent`,
+      3,
+      {
+        promptType: 'define',
+        text: items === 'one' ? '={{ $json.body.q }}' : '={{ $json.q }}',
+        options: { systemMessage: shape.systemMessage ?? 'You are support.' },
+      },
+      shape.continueOnFail ? { onError: 'continueRegularOutput' } : {},
+    ),
+    model(bindings, 'Chat Model', MODEL),
+    bindings.record(
+      { question: `={{ ${input}.q }}`, conversationId: `={{ ${input}.conversationId }}`, options },
+      shape.credential ?? 'good',
+    ),
+  );
+  graph.link('Chat Model', 'AI Agent', 'ai_languageModel');
+
+  if (items === 'one') {
+    graph.link('Webhook', 'AI Agent');
+    graph.link('AI Agent', 'ctxflow');
+  } else {
+    graph.add(splitOut('body.items'));
+    graph.link('Webhook', 'Split');
+    if (items === 'many') {
+      graph.link('Split', 'AI Agent');
+      graph.link('AI Agent', 'ctxflow');
+    } else {
+      graph.add(
+        node('Loop', 'n8n-nodes-base.splitInBatches', 3, { options: {} }),
+        node('Done', 'n8n-nodes-base.noOp', 1, {}),
+      );
+      graph.link('Split', 'Loop');
+      graph.link('Loop', 'Done', 'main', 0);
+      graph.link('Loop', 'AI Agent', 'main', 1);
+      graph.link('AI Agent', 'ctxflow');
+      graph.link('ctxflow', 'Loop');
+    }
+  }
+
+  if (shape.memory) {
+    graph.add(
+      node('Memory', `${LANGCHAIN}memoryBufferWindow`, 1.3, {
+        sessionIdType: 'customKey',
+        sessionKey: '={{ $json.body.conversationId }}',
+      }),
+    );
+    graph.link('Memory', 'AI Agent', 'ai_memory');
+  }
+  if (shape.store) {
+    graph.add(
+      node('Policy KB', `${LANGCHAIN}vectorStoreInMemory`, 1.3, {
+        mode: 'retrieve-as-tool',
+        toolName: 'policy_kb',
+        toolDescription: 'Policy documents',
+        memoryKey: memoryKey(shape.store),
+        topK: 100,
+      }),
+      embeddings(bindings),
+    );
+    graph.link('Policy KB', 'AI Agent', 'ai_tool');
+    graph.link('Embeddings', 'Policy KB', 'ai_embedding');
+  }
+  if (shape.calculator) {
+    graph.add(node('Calculator', `${LANGCHAIN}toolCalculator`, 1, {}));
+    graph.link('Calculator', 'AI Agent', 'ai_tool');
+  }
+  if (shape.subAgent) {
+    graph.add(
+      node('Researcher', `${LANGCHAIN}agentTool`, 3, {
+        toolDescription: 'Researches a question',
+        text: '={{ $fromAI("input", "The question", "string") }}',
+        options: {},
+      }),
+      model(bindings, 'Sub Model', SUB_MODEL),
+      node('Sub Calculator', `${LANGCHAIN}toolCalculator`, 1, {}),
+    );
+    graph.link('Researcher', 'AI Agent', 'ai_tool');
+    graph.link('Sub Model', 'Researcher', 'ai_languageModel');
+    graph.link('Sub Calculator', 'Researcher', 'ai_tool');
+  }
+  return graph.build(path);
+}
