@@ -129,7 +129,8 @@ Credentials, model options and the data of other nodes are not sent.
 
 With **Send Text** off, the question, the answer, the messages, the generated text, the tool
 arguments, the tool results and the error messages are not sent. IDs, names, tokens and text hashes
-are still sent. The node does the same when the redaction setting of the workflow applies to the
+are still sent. Texts are also not sent when the value of **Send Text** is
+not exactly true or false, for example when its expression gives nothing. The node does the same when the redaction setting of the workflow applies to the
 execution.
 
 ## Limits
@@ -149,7 +150,8 @@ execution.
   `$('Node').item` gives nothing. Use for example
   `{{ $('Loop Over Items').first(1, $runIndex).json.question }}`.
 - With a **Model Selector**, the model calls are sent when the selector is connected to one AI Agent
-  that ran once in the execution. In other cases, such as inside a loop, they are not sent.
+  that has run once so far in the execution. In a loop, they are sent only for the first iteration.
+  When they are not sent, `warning` says so.
 - With On Error = **Continue (using error output)**, the item leaves the ctxflow node through its
   normal output.
 - Documents are recognized only for vector store nodes used directly as a tool of the agent, with
