@@ -41,11 +41,11 @@ function spansIn(raw: string): OtlpSpan[] {
   return body.resourceSpans.flatMap((r) => r.scopeSpans.flatMap((s) => s.spans));
 }
 
-/** The value of a string or string list attribute. */
+/** The value of a string, integer or string list attribute, integers as text. */
 export function attribute(span: OtlpSpan, key: string): string | string[] | undefined {
   const value = span.attributes?.find((a) => a.key === key)?.value;
   if (value?.arrayValue) return (value.arrayValue.values ?? []).map((v) => v.stringValue ?? '');
-  return value?.stringValue;
+  return value?.intValue === undefined ? value?.stringValue : String(value.intValue);
 }
 
 export async function startProxy(target: string): Promise<RecordingProxy> {
