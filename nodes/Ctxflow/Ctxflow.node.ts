@@ -78,8 +78,9 @@ function recordTurn(
 
 	const sendText = parameters.read('options.sendText', true);
 	const documentIdField = parameters.read('options.documentIdField', 'source');
-	if (sendText === undefined) {
-		parameters.warnings.push('Send Text: its expression failed, no text is sent');
+	// Fails closed: texts are sent only for exactly `true`.
+	if (sendText !== true && sendText !== false) {
+		parameters.warnings.push('Send Text is not true or false: no text is sent');
 	}
 	if (documentIdField === undefined) {
 		parameters.warnings.push('Document ID Field: its expression failed, "source" is used');
@@ -99,7 +100,7 @@ function recordTurn(
 			answer,
 			conversationId: parameters.optionalText('conversationId', 'Conversation ID'),
 			endUserId: parameters.optionalText('options.endUserId', 'End User ID'),
-			sendText: sendText !== undefined && sendText !== false && !redacted,
+			sendText: sendText === true && !redacted,
 			documentIdField: asString(documentIdField) ?? 'source',
 			execution: {
 				'n8n.workflow.id': workflow.id,
