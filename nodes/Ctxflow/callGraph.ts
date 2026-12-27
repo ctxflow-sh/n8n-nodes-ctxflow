@@ -98,22 +98,31 @@ function group<T>(entries: T[], keyOf: (entry: T) => string): Map<string, T[]> {
 	return groups;
 }
 
+/** Tool name and whole input, `tool` included. */
+function exactKey(toolName: string | undefined, input: unknown): string {
+	return JSON.stringify([toolName, input]);
+}
+
 /**
- * The name of an earlier call of a tool run, from what the agent run describes: `input.tool`, which
- * n8n adds for toolkit tools, when a call of that name has these arguments; else the only name that
- * the last step gives to the node; else the node's own.
+ * The name of an earlier call of a tool run, from what the agent run describes: the node's own name
+ * when a call of that name has this very input; else `input.tool`, which n8n adds for toolkit tools,
+ * when a call of that name has these arguments; else the only name that the last step gives to the
+ * node; else the node's own.
  */
 function earlierName(
 	run: NodeRun,
 	calls: Map<string, ToolCall[]>,
+	exact: Set<string>,
 	named: Set<string> = new Set(),
 ): string {
+	const own = nodeNameToToolName(run.node);
+	if (exact.has(exactKey(own, run.input[0]))) return own;
 	const argument = asString(asRecord(run.input[0]).tool);
 	if (argument !== undefined) {
 		if (named.has(argument) || calls.has(callKey(argument, run.input[0]))) return argument;
 	}
 	const [only, ...others] = named;
-	return only !== undefined && others.length === 0 ? only : nodeNameToToolName(run.node);
+	return only !== undefined && others.length === 0 ? only : own;
 }
 
 /**
@@ -140,8 +149,9 @@ function matchToolCalls(
 		namesByNode.set(run.node, (namesByNode.get(run.node) ?? new Set()).add(name));
 	}
 	const calls = group(caller.earlierToolCalls, (call) => callKey(call.toolName, call.input));
+	const exact = new Set(caller.earlierToolCalls.map((call) => exactKey(call.toolName, call.input)));
 	for (const run of earlierRuns) {
-		toolNames.set(run, earlierName(run, calls, namesByNode.get(run.node)));
+		toolNames.set(run, earlierName(run, calls, exact, namesByNode.get(run.node)));
 	}
 	for (const [key, sameRuns] of group(earlierRuns, (run) =>
 		callKey(toolNames.get(run), run.input[0]),
