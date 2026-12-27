@@ -1,0 +1,21 @@
+# Tests
+
+End to end tests of the node: a real n8n 2.50.20, a real ctxflow and a stub model. Node 24, no dependencies.
+
+Build the package, set these variables and run from the repository root:
+
+| Variable | Value |
+|---|---|
+| `CTXFLOW_TEST_N8N_BIN` | Path of the `n8n` executable |
+| `CTXFLOW_TEST_PACKAGE_DIR` | Folder of the built package (`package.json` and `dist/`) |
+| `CTXFLOW_TEST_URL` | Base URL of ctxflow |
+| `CTXFLOW_TEST_INGEST_KEY` | Ingest key of the environment |
+| `CTXFLOW_TEST_READ_KEY` | Key that reads the API of ctxflow |
+| `CTXFLOW_TEST_ENVIRONMENT_ID` | Id of the environment |
+
+```sh
+node --test --test-reporter=spec tests/e2e/*.test.mts
+```
+
+- The project of the environment must have "Store text" on.
+- The suite uses the ports 5720-5739, and one n8n user folder under `TMPDIR` that it removes at the end. Set `TMPDIR` to a folder on disk.
