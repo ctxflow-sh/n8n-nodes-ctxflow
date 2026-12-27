@@ -289,6 +289,39 @@ describe('Turn > Record', () => {
     }
   });
 
+  test('AC-4 a loop with a second agent: each turn has the agent and nothing of the other', async () => {
+    const id = conversation();
+    const tags = [12, 23];
+    const before = suite.model.chats.length;
+    const items = await run('chain', { items: tags.map((tag) => ({ q: question(tag), conversationId: id })) });
+    // Agent B did run, with its model and its tool, in both iterations.
+    const callsOfB = suite.model.chats.slice(before).filter((c) => c.model === SUB_MODEL);
+    assert.equal(callsOfB.length, 4);
+    assert.equal(items.length, 2);
+    const { conversation: found, turns } = await suite.ctxflow.turns(id, 2);
+    assert.equal(found.turnCount, 2);
+    assert.equal(turns.length, 2);
+    for (const tag of tags) {
+      const full = only(turns.filter((t) => t.text.prompt.text === question(tag)), `turn of #${tag}`);
+      const item = only(items.filter((i) => i.ctxflow.traceId === full.turn.traceId), `item of #${tag}`);
+      assert.equal(item.ctxflow.sent, true);
+      assert.equal(full.text.answer.text, answerOf(tag));
+      assert.deepEqual(full.spans.map((s) => s.name).sort(), [
+        `chat ${MODEL}${RESPONSE_SUFFIX}`,
+        'invoke_agent AI Agent',
+      ]);
+      assert.equal(full.turn.toolCalls.length, 0);
+      // An agent without tools makes one call: the stub counts it as the answer.
+      const usage = usageOf(MODEL, tag).answer;
+      assert.equal(full.turn.cost?.totalCalls, 1);
+      const line = only(full.turn.cost?.lines ?? [], 'cost line');
+      assert.equal(line.model, `${MODEL}${RESPONSE_SUFFIX}`);
+      assert.equal(line.calls, 1);
+      assert.equal(line.tokensIn, usage.input);
+      assert.equal(line.tokensOut, usage.output);
+    }
+  });
+
   test('AC-5 two items in one agent run: own question and tools, no model calls, a warning', async () => {
     const id = conversation();
     // A node between the agent and ctxflow drops #33 and puts #55 before #44, so that the

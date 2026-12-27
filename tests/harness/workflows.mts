@@ -21,6 +21,8 @@ export interface RecordSettings {
   /** Left out: the default, the node before. */
   agentNode?: string;
   question: string;
+  /** Left out: the default, `output` of the item. */
+  answer?: string;
   conversationId: string;
   options?: Record<string, unknown>;
 }
@@ -170,6 +172,8 @@ export interface AgentShape {
   memory?: boolean;
   /** AI Agent Tool `Researcher` with its own model and calculator. */
   subAgent?: boolean;
+  /** Loop only: `Agent B`, with its own model and calculator, between the agent and ctxflow. */
+  secondAgent?: boolean;
   systemMessage?: string;
   continueOnFail?: boolean;
   sendText?: boolean;
@@ -203,7 +207,8 @@ export function agentWorkflow(bindings: Bindings, path: string, shape: AgentShap
     model(bindings, 'Chat Model', MODEL),
     bindings.record(
       {
-        agentNode: shape.dropAndReorder === undefined ? undefined : 'AI Agent',
+        agentNode: shape.dropAndReorder === undefined && !shape.secondAgent ? undefined : 'AI Agent',
+        answer: shape.secondAgent ? "={{ $('AI Agent').first(0, $runIndex).json.output }}" : undefined,
         question: `={{ ${input}.q }}`,
         conversationId: `={{ ${input}.conversationId }}`,
         options,
@@ -237,7 +242,24 @@ export function agentWorkflow(bindings: Bindings, path: string, shape: AgentShap
       graph.link('Split', 'Loop');
       graph.link('Loop', 'Done', 'main', 0);
       graph.link('Loop', 'AI Agent', 'main', 1);
-      graph.link('AI Agent', 'ctxflow');
+      if (shape.secondAgent) {
+        graph.add(
+          // Another tag than the one of the agent, so that its texts and tokens differ.
+          node('Agent B', `${LANGCHAIN}agent`, 3, {
+            promptType: 'define',
+            text: "={{ $json.output.replace('#', '#9') }}",
+            options: {},
+          }),
+          model(bindings, 'Model B', SUB_MODEL),
+          node('Calculator B', `${LANGCHAIN}toolCalculator`, 1, {}),
+        );
+        graph.link('Model B', 'Agent B', 'ai_languageModel');
+        graph.link('Calculator B', 'Agent B', 'ai_tool');
+        graph.link('AI Agent', 'Agent B');
+        graph.link('Agent B', 'ctxflow');
+      } else {
+        graph.link('AI Agent', 'ctxflow');
+      }
       graph.link('ctxflow', 'Loop');
     }
   }
