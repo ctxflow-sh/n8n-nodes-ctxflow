@@ -174,11 +174,17 @@ export class Ctxflow implements INodeType {
 					});
 				}
 			} catch (error) {
-				const cause = error instanceof Error ? error : new Error(String(error));
-				const failure = new NodeOperationError(this.getNode(), cause, { itemIndex: index });
-				if (!this.continueOnFail()) throw failure;
+				// Only a wrong configuration stops the workflow.
+				const wrongConfiguration = error instanceof NodeOperationError;
+				if (wrongConfiguration && !this.continueOnFail()) {
+					throw new NodeOperationError(this.getNode(), error, { itemIndex: index });
+				}
+				const reason = error instanceof Error ? error.message : String(error);
 				// No `error` on the item: n8n would replace its data with the message.
-				output[index] = withResult(item, index, { sent: false, warning: failure.message });
+				output[index] = withResult(item, index, {
+					sent: false,
+					warning: wrongConfiguration ? reason : `The turn could not be recorded: ${reason}`,
+				});
 			}
 		}
 

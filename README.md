@@ -134,7 +134,7 @@ execution.
 
 ## Limits
 
-- Tested with n8n 2.50.
+- Tested with n8n 2.50 and 3.7.
 - The node reads the run data of the execution, which n8n does not document. If a version of n8n
   changes it, the turn is still sent with question, answer, conversation and user, and `warning` says
   what is missing.
