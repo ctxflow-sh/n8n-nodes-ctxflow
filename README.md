@@ -1,0 +1,153 @@
+# @ctxflow/n8n-nodes-observer
+
+An [n8n](https://n8n.io) community node for [ctxflow](https://ctxflow.sh). Put the **ctxflow** node
+after an AI Agent and see each question and answer in ctxflow as a turn of a conversation, with the
+model calls and their tokens, the tool calls and the retrieved documents.
+
+## Install
+
+In n8n, go to **Settings > Community Nodes > Install** and enter `@ctxflow/n8n-nodes-observer`. See
+the [n8n guide to community nodes](https://docs.n8n.io/integrations/community-nodes/installation/).
+
+## Credential
+
+Create a **ctxflow API** credential:
+
+| Field      | Value                                                                              |
+| ---------- | ---------------------------------------------------------------------------------- |
+| Server URL | Address of your ctxflow server. The default is `https://app.ctxflow.sh`            |
+| Ingest Key | An ingest key of your ctxflow project. The key selects the project and environment |
+
+n8n tests the credential when you save it.
+
+## Usage
+
+Connect the node after the AI Agent: resource **Turn**, operation **Record**.
+
+| Parameter         | Value                                                                            |
+| ----------------- | -------------------------------------------------------------------------------- |
+| AI Agent Node     | Name of the AI Agent node. The default is the previous node                      |
+| Question          | Text of the user (required)                                                      |
+| Answer            | Text of the agent. The default is `{{ $json.output }}`                           |
+| Conversation ID   | Turns with the same ID are one conversation                                      |
+| End User ID       | Option. ID of the person who asked                                               |
+| Document ID Field | Option. Metadata field of the retrieved documents with the ID of the source      |
+| Send Text         | Option, on by default. When off, no text of the questions and answers leaves n8n |
+
+Usual expressions for **Question** and **Conversation ID**:
+
+| Trigger | Question                                                    | Conversation ID                                             |
+| ------- | ----------------------------------------------------------- | ----------------------------------------------------------- |
+| Chat    | `{{ $('When chat message received').item.json.chatInput }}` | `{{ $('When chat message received').item.json.sessionId }}` |
+| Webhook | `{{ $('Webhook').item.json.body.question }}`                | `{{ $('Webhook').item.json.body.sessionId }}`               |
+
+The node passes each item on unchanged and adds `ctxflow`:
+
+```json
+{ "output": "…", "ctxflow": { "traceId": "…", "spanId": "…", "sent": true } }
+```
+
+`warning` is added when something is missing or could not be sent.
+
+## Example workflow
+
+Copy this JSON and paste it on an empty n8n canvas. Then add your model and ctxflow credentials.
+
+```json
+{
+	"nodes": [
+		{
+			"name": "When chat message received",
+			"type": "@n8n/n8n-nodes-langchain.chatTrigger",
+			"typeVersion": 1.1,
+			"position": [0, 0],
+			"parameters": {}
+		},
+		{
+			"name": "AI Agent",
+			"type": "@n8n/n8n-nodes-langchain.agent",
+			"typeVersion": 3,
+			"position": [240, 0],
+			"parameters": {}
+		},
+		{
+			"name": "OpenAI Chat Model",
+			"type": "@n8n/n8n-nodes-langchain.lmChatOpenAi",
+			"typeVersion": 1.3,
+			"position": [160, 220],
+			"parameters": {}
+		},
+		{
+			"name": "Calculator",
+			"type": "@n8n/n8n-nodes-langchain.toolCalculator",
+			"typeVersion": 1,
+			"position": [360, 220],
+			"parameters": {}
+		},
+		{
+			"name": "ctxflow",
+			"type": "@ctxflow/n8n-nodes-observer.ctxflow",
+			"typeVersion": 1,
+			"position": [600, 0],
+			"parameters": {
+				"question": "={{ $('When chat message received').item.json.chatInput }}",
+				"conversationId": "={{ $('When chat message received').item.json.sessionId }}"
+			}
+		}
+	],
+	"connections": {
+		"When chat message received": {
+			"main": [[{ "node": "AI Agent", "type": "main", "index": 0 }]]
+		},
+		"AI Agent": { "main": [[{ "node": "ctxflow", "type": "main", "index": 0 }]] },
+		"OpenAI Chat Model": {
+			"ai_languageModel": [[{ "node": "AI Agent", "type": "ai_languageModel", "index": 0 }]]
+		},
+		"Calculator": { "ai_tool": [[{ "node": "AI Agent", "type": "ai_tool", "index": 0 }]] }
+	}
+}
+```
+
+To record the turns of agents that fail, set **On Error** of the AI Agent to **Continue**.
+
+## What is sent
+
+One trace for each item, to `<Server URL>/v1/traces` (OTLP/JSON):
+
+| Part          | Data                                                                                                     |
+| ------------- | -------------------------------------------------------------------------------------------------------- |
+| Turn          | Agent node name, question, answer, conversation ID, end user ID, workflow ID and name, execution ID      |
+| Model call    | Model, provider, input and output tokens, the messages of the call and the generated text                |
+| Tool call     | Tool name, call ID, arguments and result                                                                 |
+| Retrieval     | For a vector store used as a tool: also, for each document, its source ID and a SHA-256 hash of its text |
+| AI Agent Tool | The sub-agent with its question, its answer, its model calls and its tools                               |
+| All of them   | Start time, end time, status and, on failure, the type and the message of the error                      |
+
+Credentials, model options and the data of other nodes are not sent.
+
+With **Send Text** off, the question, the answer, the messages, the generated text, the tool
+arguments, the tool results and the error messages are not sent. IDs, names, tokens and text hashes
+are still sent. The node does the same when the redaction setting of the workflow applies to the
+execution.
+
+## Limits
+
+- The node reads the run data of the execution, which n8n does not document. If a version of n8n
+  changes it, the turn is still sent with question, answer, conversation and user, and `warning` says
+  what is missing.
+- If one run of the AI Agent handles several items, the model calls are not sent: n8n does not say
+  which item each call belongs to. To get them, process one item at a time, for example with
+  **Loop Over Items**.
+- After an AI Agent that used tools, n8n can lose the link between items when the agent is connected
+  to an output that is not the first one, such as the loop output of **Loop Over Items**. There,
+  `$('Node').item` gives nothing. Use for example
+  `{{ $('Loop Over Items').first(1, $runIndex).json.question }}`.
+- Documents are recognized only for vector store nodes used directly as a tool of the agent, with
+  their metadata included.
+- What happens inside another workflow that a tool calls is not sent.
+- The node never stops the workflow because ctxflow does not answer or refuses the data. It waits at
+  most 10 seconds for each request, does not retry, and reports `sent: false` with the reason.
+
+## License
+
+[MIT](LICENSE)
