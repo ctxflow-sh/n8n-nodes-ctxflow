@@ -12,24 +12,18 @@ export class Parameters {
 		private readonly itemIndex: number,
 	) {}
 
-	/** The value, or `failed` when its expression throws. */
-	read(name: string, fallback: string | boolean = ''): { value: unknown; failed: boolean } {
+	/** A boolean or a text, or `undefined` when the expression throws. */
+	read(name: string, fallback: string | boolean = ''): string | boolean | undefined {
 		try {
-			return {
-				value: this.context.getNodeParameter(name, this.itemIndex, fallback),
-				failed: false,
-			};
+			const value: unknown = this.context.getNodeParameter(name, this.itemIndex, fallback);
+			return typeof value === 'boolean' ? value : asText(value);
 		} catch {
-			return { value: undefined, failed: true };
+			return undefined;
 		}
 	}
 
 	text(name: string): string {
-		try {
-			return asText(this.read(name).value);
-		} catch {
-			return '';
-		}
+		return String(this.read(name) ?? '');
 	}
 
 	private holdsExpression(name: string): boolean {
