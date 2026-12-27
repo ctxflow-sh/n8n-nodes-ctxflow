@@ -118,6 +118,13 @@ const TOOL_ATTRIBUTES = [
   'input.value',
   'output.value',
 ];
+/** A sub-agent has no conversation, user or ids of n8n of its own. */
+const SUB_AGENT_ATTRIBUTES = [
+  'ctxflow.agent.operation',
+  'ctxflow.agent.name',
+  'input.value',
+  'output.value',
+];
 const RETRIEVAL_ATTRIBUTES = [
   ...TOOL_ATTRIBUTES,
   'ctxflow.retrieval.item_ids',
@@ -335,6 +342,20 @@ describe('Turn > Record', () => {
     assert.ok(String(attribute(sent, 'input.value')).includes('research #1005'), 'question of the sub-agent');
     assert.ok(String(attribute(sent, 'output.value')).includes(answerOf(1005)), 'answer of the sub-agent');
     assertInsideParents(spans);
+
+    assert.equal(spans.length, 8);
+    const named = (name: string) => only(spans.filter((s) => s.name === name), `span ${name}`);
+    assertAttributeNames(named('invoke_agent AI Agent'), AGENT_ATTRIBUTES);
+    assertAttributeNames(named('execute_tool Researcher'), TOOL_ATTRIBUTES);
+    assertAttributeNames(sent, SUB_AGENT_ATTRIBUTES);
+    assertAttributeNames(named('execute_tool Sub_Calculator'), TOOL_ATTRIBUTES);
+    for (const agent of [named('invoke_agent AI Agent'), sent]) {
+      const calls = sentModelCalls(spans.filter((s) => s.parentSpanId === agent.spanId));
+      assert.equal(calls.length, 2);
+      const [first, second] = calls as [OtlpSpan, OtlpSpan];
+      assertAttributeNames(first, CHAT_ATTRIBUTES);
+      assertAttributeNames(second, [...CHAT_ATTRIBUTES, 'output.value']);
+    }
   });
 
   test('AC-7 an agent that fails and continues gives one failed turn with the failed model call', async () => {
