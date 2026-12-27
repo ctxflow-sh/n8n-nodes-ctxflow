@@ -7,8 +7,12 @@ export function toolResult(items: unknown[]): unknown {
 	if (items.length !== 1) return items.length === 0 ? undefined : items;
 	const item = asRecord(items[0]);
 	const keys = Object.keys(item);
-	if (keys.length === 1 && (keys[0] === 'response' || keys[0] === 'output')) return item[keys[0]];
-	return items[0];
+	if (keys.length !== 1 || (keys[0] !== 'response' && keys[0] !== 'output')) return items[0];
+	const value = item[keys[0]];
+	// An AI Agent Tool can give its answer as `[{ output }]`.
+	const [only, ...more] = asArray(value);
+	const isAnswer = more.length === 0 && Object.keys(asRecord(only)).join() === 'output';
+	return isAnswer ? asRecord(only).output : value;
 }
 
 /** The arguments of a tool call, without the tool name that n8n adds for toolkit tools. */

@@ -5,7 +5,7 @@
 import { nodeNameToToolName } from 'n8n-workflow';
 
 import { runKey, type NodeRun, type RunData, type ToolCall } from './runData';
-import { isRecord } from './values';
+import { asRecord, asString, isRecord } from './values';
 
 export interface Range {
 	startMs: number;
@@ -75,12 +75,14 @@ export class CallGraph {
 	}
 }
 
-/** The arguments of a call as a key; n8n adds the tool name to those of toolkit tools. */
-function argumentsKey(input: unknown): string {
-	if (!isRecord(input)) return JSON.stringify(input) ?? '';
-	return JSON.stringify(
-		Object.fromEntries(Object.entries(input).filter(([key]) => key !== 'tool')),
-	);
+/** The name of the tool that a run served; a toolkit node gets it in its input. */
+export function toolNameOf(run: NodeRun): string {
+	return asString(asRecord(run.input[0]).tool) ?? nodeNameToToolName(run.node);
+}
+
+/** Tool name and arguments; n8n adds the name to the arguments of toolkit tools. */
+function callKey(toolName: string | undefined, input: unknown): string {
+	return JSON.stringify([toolName, isRecord(input) ? { ...input, tool: undefined } : input]);
 }
 
 function group<T>(entries: T[], keyOf: (entry: T) => string): Map<string, T[]> {
@@ -94,22 +96,9 @@ function group<T>(entries: T[], keyOf: (entry: T) => string): Map<string, T[]> {
 	return groups;
 }
 
-/** What all the calls that a run could have served agree on. */
-function common(calls: ToolCall[], runs: number): ToolCall {
-	const [first] = calls;
-	if (!first) return {};
-	return {
-		callId: calls.length === 1 && runs === 1 ? first.callId : undefined,
-		toolName: calls.every((call) => call.toolName === first.toolName) ? first.toolName : undefined,
-		itemIndex: calls.every((call) => call.itemIndex === first.itemIndex)
-			? first.itemIndex
-			: undefined,
-	};
-}
-
 /**
- * The agent run names the node run of each call of its last step only. The calls of earlier steps
- * are matched by their arguments and tool name; what several calls could explain is left unknown.
+ * The agent run names the node run of each call of its last step only. A call of an earlier step
+ * is matched when one call and one run have its tool name and arguments; else it is left unknown.
  */
 function matchToolCalls(caller: NodeRun, runs: NodeRun[]): Map<NodeRun, ToolCall> {
 	const matched = new Map<NodeRun, ToolCall>();
@@ -119,22 +108,12 @@ function matchToolCalls(caller: NodeRun, runs: NodeRun[]): Map<NodeRun, ToolCall
 		if (call) matched.set(run, call);
 		else earlierRuns.push(run);
 	}
-	if (earlierRuns.length === 0) return matched;
-
-	const callsByArguments = group(caller.earlierToolCalls, (call) => argumentsKey(call.input));
-	for (const [key, sameArguments] of group(earlierRuns, (run) => argumentsKey(run.input[0]))) {
-		const calls = callsByArguments.get(key) ?? [];
-		const byName = group(calls, (call) => call.toolName ?? '');
-		const runsByName = group(sameArguments, (run) => nodeNameToToolName(run.node));
-		// Calls of tools whose name is not the name of any of these nodes.
-		const others = calls.filter((call) => !runsByName.has(call.toolName ?? ''));
-		for (const [name, named] of runsByName) {
-			const own = byName.get(name);
-			const candidates = own ?? others;
-			const claimants = own ? named.length : sameArguments.length;
-			const known = common(candidates, claimants);
-			for (const run of named) matched.set(run, known);
-		}
+	const calls = group(caller.earlierToolCalls, (call) => callKey(call.toolName, call.input));
+	for (const [key, sameRuns] of group(earlierRuns, (run) =>
+		callKey(toolNameOf(run), run.input[0]),
+	)) {
+		const sameCalls = calls.get(key);
+		if (sameRuns.length === 1 && sameCalls?.length === 1) matched.set(sameRuns[0], sameCalls[0]);
 	}
 	return matched;
 }

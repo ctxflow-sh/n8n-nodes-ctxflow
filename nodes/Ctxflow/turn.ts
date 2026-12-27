@@ -1,7 +1,7 @@
 /** Builds the spans of one turn of an AI Agent. */
 import { nodeNameToToolName } from 'n8n-workflow';
 
-import { rangeOf, type CallGraph, type Range } from './callGraph';
+import { rangeOf, toolNameOf, type CallGraph, type Range } from './callGraph';
 import { generationText, messagesText, retrievedItems, toolArguments, toolResult } from './content';
 import { newSpanId, newTraceId, type Span } from './otlp';
 import type { NodeRun, RunError, ToolCall } from './runData';
@@ -54,9 +54,16 @@ function itemError(json: Record<string, unknown>, fromErrorOutput = false): Span
 	return { type: 'Error', message: asString(error) ?? asString(asRecord(error).message) };
 }
 
-/** The error of the turn: of the agent run, or of the item that it gave for this one. */
-function agentError({ run, itemCount, itemIndex }: AgentRun): Span['error'] {
+/**
+ * The error of the turn: of the agent run, or of the item that it gave for this one. `input` is the
+ * item of the node, which tells it when the place of the item in the agent run is not known.
+ */
+function agentError(
+	{ run, itemCount, itemIndex }: AgentRun,
+	input: Record<string, unknown>,
+): Span['error'] {
 	if (run.error) return runError(run.error);
+	if (itemCount > 1 && itemIndex === undefined) return itemError(input);
 	for (const [output, items] of run.mainOutputs.entries()) {
 		const item = items
 			.map(asRecord)
@@ -188,12 +195,7 @@ class TurnBuilder {
 
 	/** A tool run of the run data, with what it called: a sub-agent or models of its own. */
 	private toolRun(graph: CallGraph, run: NodeRun, call: ToolCall, parentSpanId: string): void {
-		if (call.callId === undefined || call.toolName === undefined) {
-			this.warnings.add(
-				'Some tool calls could not be identified with certainty: their call ID is not sent',
-			);
-		}
-		const name = call.toolName ?? nodeNameToToolName(run.node);
+		const name = call.toolName ?? toolNameOf(run);
 		const subAgent = AGENT_TOOL_TYPE.test(this.options.toolTypes.get(run.node) ?? '');
 		const outputs = run.output.map((item) => asRecord(item).json);
 		const error = runError(run.error) ?? (subAgent ? itemError(asRecord(outputs[0])) : undefined);
@@ -220,7 +222,9 @@ class TurnBuilder {
 	}
 
 	private checkModelCalls(graph: CallGraph, run: NodeRun): void {
-		if (!graph.analyze(run).hasModelCall) {
+		// A turn that failed may well have no model call.
+		const failed = this.spans[0]?.error !== undefined;
+		if (!failed && !graph.analyze(run).hasModelCall) {
 			this.warnings.add('No model call of the AI Agent could be read');
 		}
 	}
@@ -248,7 +252,14 @@ class TurnBuilder {
 		for (const run of called) {
 			if (run.kind === 'model') this.modelSpan(run, parentSpanId);
 			else if (run.kind === 'tool') {
-				this.toolRun(graph, run, analysis.toolCalls.get(run) ?? {}, parentSpanId);
+				const call = analysis.toolCalls.get(run);
+				// Not every agent version describes its calls.
+				if (!call && caller.toolCalls.size + caller.earlierToolCalls.length > 0) {
+					this.warnings.add(
+						'Some tool calls could not be identified with certainty: their call ID is not sent',
+					);
+				}
+				this.toolRun(graph, run, call ?? {}, parentSpanId);
 			} else this.calls(graph, run, parentSpanId);
 		}
 	}
@@ -257,7 +268,7 @@ class TurnBuilder {
 	fromRunData(agent: AgentRun): Turn {
 		const { graph, run, itemCount, itemIndex } = agent;
 		const analysis = graph.analyze(run);
-		const root = this.root(analysis.range, agentError(agent));
+		const root = this.root(analysis.range, agentError(agent, this.options.item));
 		this.checkModelCalls(graph, run);
 		if (analysis.unreadable) {
 			this.warnings.add('Some calls of the AI Agent could not be read and are not sent');
@@ -329,9 +340,5 @@ export function buildTurn(
 	} catch {
 		// The run data has a shape or content that cannot be read; the turn is sent without it.
 	}
-	try {
-		return new TurnBuilder(options).fromItem();
-	} catch {
-		return new TurnBuilder({ ...options, item: {} }).fromItem();
-	}
+	return new TurnBuilder(options).fromItem();
 }
