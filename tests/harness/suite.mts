@@ -11,8 +11,6 @@ import {
   ingestWorkflow,
   type AgentShape,
   type Bindings,
-  type RecordSettings,
-  type WorkflowNode,
 } from './workflows.mts';
 
 export const DOCUMENT_ID = 'warranty.md';
@@ -50,9 +48,7 @@ const WORKFLOWS: Record<string, AgentShape> = {
 
 export interface SuiteOptions {
   binary: string;
-  packageDir?: string;
-  /** Replaces the node under test (used to check the harness without the package). */
-  record?: (settings: RecordSettings) => WorkflowNode;
+  packageDir: string;
 }
 
 export async function startSuite(options: SuiteOptions) {
@@ -75,35 +71,32 @@ export async function startSuite(options: SuiteOptions) {
       url: model.url,
     });
     const credentials: Record<string, Reference> = {};
-    if (!options.record) {
-      const closed = `http://127.0.0.1:${await freePort()}`;
-      for (const [name, baseUrl, apiKey] of [
-        ['good', proxy.url, config.ingestKey],
-        ['bad', proxy.url, WRONG_KEY],
-        ['down', closed, config.ingestKey],
-      ] as const) {
-        credentials[name] = await n8n.createCredential(`ctxflow ${name}`, 'ctxflowApi', { baseUrl, apiKey });
-      }
+    const closed = `http://127.0.0.1:${await freePort()}`;
+    for (const [name, baseUrl, apiKey] of [
+      ['good', proxy.url, config.ingestKey],
+      ['bad', proxy.url, WRONG_KEY],
+      ['down', closed, config.ingestKey],
+    ] as const) {
+      credentials[name] = await n8n.createCredential(`ctxflow ${name}`, 'ctxflowApi', { baseUrl, apiKey });
     }
     const bindings: Bindings = {
       model: modelCredential,
       modelUrl: model.url,
-      record: (settings, credential) =>
-        options.record?.(settings) ?? {
-          id: 'ctxflow',
-          name: 'ctxflow',
-          type: `${PACKAGE_NAME}.ctxflow`,
-          typeVersion: 1,
-          position: [0, 0],
-          parameters: {
-            resource: 'turn',
-            operation: 'record',
-            question: settings.question,
-            conversationId: settings.conversationId,
-            options: settings.options ?? {},
-          },
-          credentials: { ctxflowApi: credentials[credential] },
+      record: (settings, credential) => ({
+        id: 'ctxflow',
+        name: 'ctxflow',
+        type: `${PACKAGE_NAME}.ctxflow`,
+        typeVersion: 1,
+        position: [0, 0],
+        parameters: {
+          resource: 'turn',
+          operation: 'record',
+          question: settings.question,
+          conversationId: settings.conversationId,
+          options: settings.options ?? {},
         },
+        credentials: { ctxflowApi: credentials[credential] },
+      }),
     };
 
     await n8n.createWorkflow(ingestWorkflow(bindings, 'ingest-kb', 'kb'));

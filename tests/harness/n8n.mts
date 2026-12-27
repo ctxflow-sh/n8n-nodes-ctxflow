@@ -43,9 +43,9 @@ function signal(child: ChildProcess, name: NodeJS.Signals): void {
   }
 }
 
-export async function startN8n(options: { binary: string; packageDir?: string }): Promise<N8n> {
+export async function startN8n(options: { binary: string; packageDir: string }): Promise<N8n> {
   const userFolder = await mkdtemp(join(tmpdir(), 'ctxflow-n8n-test-'));
-  if (options.packageDir) await install(options.packageDir, userFolder);
+  await install(options.packageDir, userFolder);
   const port = await freePort();
   const brokerPort = await freePort();
   const url = `http://127.0.0.1:${port}`;
