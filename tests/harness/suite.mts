@@ -36,6 +36,7 @@ export async function textHashCases(): Promise<(TextHashCase & { source: string 
 const WORKFLOWS: Record<string, AgentShape> = {
   chat: { calculator: true, store: 'kb', memory: true },
   loop: { calculator: true, items: 'loop' },
+  chain: { items: 'loop', secondAgent: true },
   many: { calculator: true, items: 'many', dropAndReorder: '#33' },
   sub: { subAgent: true },
   fail: { continueOnFail: true },
@@ -93,6 +94,7 @@ export async function startSuite(options: SuiteOptions) {
           operation: 'record',
           ...(settings.agentNode === undefined ? {} : { agentNode: settings.agentNode }),
           question: settings.question,
+          ...(settings.answer === undefined ? {} : { answer: settings.answer }),
           conversationId: settings.conversationId,
           options: settings.options ?? {},
         },
