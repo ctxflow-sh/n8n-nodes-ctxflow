@@ -122,10 +122,11 @@ function readRun(node: string, run: number, value: unknown): NodeRun | undefined
 	};
 }
 
-/** The sub-node runs of each node run, and the node runs that have one that cannot be read. */
+/** The sub-node runs of each node run, and the node runs for which some of them are not known. */
 interface Calls {
 	runs: Map<string, NodeRun[]>;
 	unreadable: Set<string>;
+	unattributed: Set<string>;
 }
 
 export class RunData {
@@ -172,8 +173,15 @@ export class RunData {
 		return this.calls.unreadable.has(runKey(caller.node, caller.run));
 	}
 
+	hasUnattributedCall(caller: NodeRun): boolean {
+		this.calls ??= this.indexCalls();
+		return this.calls.unattributed.has(runKey(caller.node, caller.run));
+	}
+
 	private indexCalls(): Calls {
-		const calls: Calls = { runs: new Map(), unreadable: new Set() };
+		const calls: Calls = { runs: new Map(), unreadable: new Set(), unattributed: new Set() };
+		// Each sub-node without runs is resolved once, however many runs name it.
+		const behind = new Map<string, string | undefined>();
 		for (const node of Object.keys(this.nodes)) {
 			asArray(this.nodes[node]).forEach((value, index) => {
 				const record = asRecord(value);
@@ -188,16 +196,10 @@ export class RunData {
 					? this.firstRunAfter(named, run.order)
 					: (asNumber(source.previousNodeRun) ?? 0);
 				if (!this.has(named)) {
-					const behind = this.callersBehind(named);
-					if (behind.size !== 1 || this.runCount([...behind][0]) !== 1) {
-						for (const name of behind) {
-							for (let at = 0; at < this.runCount(name); at++) {
-								calls.unreadable.add(runKey(name, at));
-							}
-						}
-						return;
-					}
-					[caller] = behind;
+					if (!behind.has(named)) behind.set(named, this.onlyCaller(named, calls.unattributed));
+					const only = behind.get(named);
+					if (only === undefined) return;
+					caller = only;
 					callerRun = 0;
 				}
 				if (callerRun === undefined) return;
@@ -217,8 +219,18 @@ export class RunData {
 		return calls;
 	}
 
-	private runCount(node: string): number {
-		return asArray(this.nodes[node]).length;
+	/**
+	 * The one node behind a sub-node without runs, when it ran once: its calls are then certain.
+	 * Else every run of the nodes behind it is added to `unattributed`.
+	 */
+	private onlyCaller(node: string, unattributed: Set<string>): string | undefined {
+		const callers = [...this.callersBehind(node)];
+		const runCounts = callers.map((caller) => asArray(this.nodes[caller]).length);
+		if (callers.length === 1 && runCounts[0] === 1) return callers[0];
+		callers.forEach((caller, index) => {
+			for (let at = 0; at < runCounts[index]; at++) unattributed.add(runKey(caller, at));
+		});
+		return undefined;
 	}
 
 	/**
