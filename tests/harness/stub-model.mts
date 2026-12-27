@@ -28,6 +28,9 @@ export function usageOf(model: string, tag: number): { tools: Usage; answer: Usa
     : { tools: { input: 40 + tag, output: 9 }, answer: { input: 88 + tag, output: 11 } };
 }
 
+/** Large, so that the arguments and results of the calculator cannot occur by chance. */
+export const CALCULATOR_OFFSET = 918_273_645_000;
+
 export function answerOf(tag: number): string {
   return `SENTINEL-ANSWER #${tag}`;
 }
@@ -53,7 +56,7 @@ function textOf(message: ChatMessage | undefined): string {
 }
 
 function argumentsOf(tool: string, tag: number): string {
-  if (/calculator/i.test(tool)) return JSON.stringify({ input: `${tag}+100000` });
+  if (/calculator/i.test(tool)) return JSON.stringify({ input: `${tag}+${CALCULATOR_OFFSET}` });
   if (/researcher/i.test(tool)) return JSON.stringify({ input: `research #${tag + 1000}` });
   return JSON.stringify({ input: `SENTINEL-ARGS warranty #${tag}` });
 }

@@ -5,9 +5,10 @@ import { after, before, describe, test } from 'node:test';
 import { required } from '../harness/config.mts';
 import type { FullTurn, ToolCall } from '../harness/ctxflow.mts';
 import { attribute, type OtlpSpan } from '../harness/proxy.mts';
-import { answerOf, MODEL, MODEL_DELAY_MS, RESPONSE_SUFFIX, SUB_MODEL, usageOf } from '../harness/stub-model.mts';
+import { answerOf, CALCULATOR_OFFSET, MODEL, MODEL_DELAY_MS, RESPONSE_SUFFIX, SUB_MODEL, usageOf } from '../harness/stub-model.mts';
 import {
   DOCUMENT_ID,
+  DOCUMENT_TEXT,
   startSuite,
   textHashCases,
   WRONG_KEY,
@@ -58,8 +59,8 @@ function assertCalculator(full: FullTurn, tag: number, name = 'Calculator'): voi
   const call = toolCall(full, name);
   assert.equal(call.kind, 'tool');
   assert.equal(call.status, 'ok');
-  assert.ok(call.input.includes(`${tag}+100000`), `arguments of ${name}: ${call.input}`);
-  assert.ok(call.output.includes(`${100000 + tag}`), `result of ${name}: ${call.output}`);
+  assert.ok(call.input.includes(`${tag}+${CALCULATOR_OFFSET}`), `arguments of ${name}: ${call.input}`);
+  assert.ok(call.output.includes(`${CALCULATOR_OFFSET + tag}`), `result of ${name}: ${call.output}`);
 }
 
 /** The model calls of one model: how many, their provider and their exact tokens. */
@@ -75,11 +76,62 @@ function assertModelLine(full: FullTurn, model: string, tag: number): void {
   assert.equal(line.tokensOut, usage.tools.output + usage.answer.output);
 }
 
-const chats = (full: FullTurn) => full.spans.filter((s) => s.name.startsWith('chat '));
+/** A model call span: `chat <model>`, or `chat` when no model is known. */
+const isModelCall = (span: { name: string }) => span.name === 'chat' || span.name.startsWith('chat ');
+const chats = (full: FullTurn) => full.spans.filter(isModelCall);
 const nanos = (span: OtlpSpan) => ({
   start: BigInt(span.startTimeUnixNano),
   end: BigInt(span.endTimeUnixNano),
 });
+
+/** The model call spans as sent, first call first. */
+function sentModelCalls(spans: OtlpSpan[]): OtlpSpan[] {
+  return spans
+    .filter(isModelCall)
+    .sort((a, b) => Number(nanos(a).start - nanos(b).start));
+}
+
+/** The attribute names of the table of the spec, per kind of span. */
+const AGENT_ATTRIBUTES = [
+  'ctxflow.agent.operation',
+  'ctxflow.agent.name',
+  'ctxflow.conversation.id',
+  'ctxflow.end_user.id',
+  'input.value',
+  'output.value',
+  'n8n.workflow.id',
+  'n8n.workflow.name',
+  'n8n.execution.id',
+];
+const CHAT_ATTRIBUTES = [
+  'ctxflow.llm.operation',
+  'ctxflow.llm.model',
+  'ctxflow.llm.provider',
+  'ctxflow.llm.tokens.input',
+  'ctxflow.llm.tokens.output',
+  'input.value',
+];
+const TOOL_ATTRIBUTES = [
+  'ctxflow.tool.kind',
+  'ctxflow.tool.name',
+  'ctxflow.tool.call_id',
+  'input.value',
+  'output.value',
+];
+const RETRIEVAL_ATTRIBUTES = [
+  ...TOOL_ATTRIBUTES,
+  'ctxflow.retrieval.item_ids',
+  'ctxflow.retrieval.item_hashes',
+  'ctxflow.retrieval.item_metadata',
+];
+
+function assertAttributeNames(span: OtlpSpan, names: string[]): void {
+  assert.deepEqual(
+    (span.attributes ?? []).map((a) => a.key).sort(),
+    [...names].sort(),
+    `attributes of ${span.name}`,
+  );
+}
 
 function assertInsideParents(spans: OtlpSpan[]): void {
   for (const span of spans) {
@@ -132,6 +184,39 @@ describe('Turn > Record', () => {
       assertModelLine(full, MODEL, 1);
     });
 
+    test('AC-1 each model call has its messages, its generation and its own tokens', () => {
+      const calls = sentModelCalls(suite.proxy.spansOf(item.ctxflow.traceId));
+      assert.equal(calls.length, 2);
+      const [first, second] = calls as [OtlpSpan, OtlpSpan];
+      const usage = usageOf(MODEL, 1);
+      for (const [call, tokens] of [[first, usage.tools], [second, usage.answer]] as const) {
+        assert.equal(attribute(call, 'ctxflow.llm.tokens.input'), String(tokens.input));
+        assert.equal(attribute(call, 'ctxflow.llm.tokens.output'), String(tokens.output));
+        const messages = String(attribute(call, 'input.value'));
+        assert.ok(messages.includes('You are support.'), `system message in: ${messages}`);
+        assert.ok(messages.includes(question(1)), `question in: ${messages}`);
+      }
+      assert.ok(!String(attribute(first, 'input.value')).includes(DOCUMENT_TEXT));
+      const messages = String(attribute(second, 'input.value'));
+      assert.ok(messages.includes(DOCUMENT_TEXT), `retrieved document in: ${messages}`);
+      assert.ok(messages.includes(`${CALCULATOR_OFFSET + 1}`), `calculator result in: ${messages}`);
+      // The first generation only asks for tools: it has no text.
+      assert.equal(attribute(first, 'output.value'), undefined);
+      assert.equal(attribute(second, 'output.value'), answerOf(1));
+    });
+
+    test('AC-1 each span has the attributes of the spec and no other', () => {
+      const spans = suite.proxy.spansOf(item.ctxflow.traceId);
+      assert.equal(spans.length, 5);
+      const span = (name: string) => only(spans.filter((s) => s.name === name), `span ${name}`);
+      assertAttributeNames(span('invoke_agent AI Agent'), AGENT_ATTRIBUTES);
+      assertAttributeNames(span('execute_tool Calculator'), TOOL_ATTRIBUTES);
+      assertAttributeNames(span('execute_tool Policy_KB'), RETRIEVAL_ATTRIBUTES);
+      const [first, second] = sentModelCalls(spans) as [OtlpSpan, OtlpSpan];
+      assertAttributeNames(first, CHAT_ATTRIBUTES);
+      assertAttributeNames(second, [...CHAT_ATTRIBUTES, 'output.value']);
+    });
+
     test('AC-1 the calculator call with arguments and result, and one retrieval with the document id', () => {
       assert.equal(full.turn.toolCalls.length, 2);
       assertCalculator(full, 1);
@@ -148,9 +233,7 @@ describe('Turn > Record', () => {
       const spans = suite.proxy.spansOf(item.ctxflow.traceId);
       const root = only(spans.filter((s) => !s.parentSpanId), 'root span');
       assertInsideParents(spans);
-      const models = spans
-        .filter((s) => s.name.startsWith('chat '))
-        .sort((a, b) => Number(nanos(a).start - nanos(b).start));
+      const models = sentModelCalls(spans);
       assert.equal(models.length, 2);
       assert.ok(nanos(root).start <= nanos(models[0] as OtlpSpan).start);
       // Both model answers take time, so a turn of only the last part of the agent is shorter.
@@ -201,9 +284,12 @@ describe('Turn > Record', () => {
 
   test('AC-5 two items in one agent run: own question and tools, no model calls, a warning', async () => {
     const id = conversation();
-    const tags = [33, 44];
-    const items = await run('many', { items: tags.map((tag) => ({ q: question(tag), conversationId: id })) });
-    assert.equal(items.length, 2);
+    // A node between the agent and ctxflow drops #33 and puts #55 before #44, so that the
+    // position of an item no longer says which one of the agent run it is.
+    const input = [33, 44, 55].map((tag) => ({ q: question(tag), conversationId: id }));
+    const items = await run('many', { items: input });
+    const tags = [55, 44];
+    assert.deepEqual(items.map((i) => i.output), tags.map(answerOf));
     const { turns } = await suite.ctxflow.turns(id, 2);
     assert.equal(turns.length, 2);
     for (const tag of tags) {
@@ -240,9 +326,15 @@ describe('Turn > Record', () => {
     // The stub asks the sub-agent about item #1005.
     assertModelLine(full, MODEL, 5);
     assertModelLine(full, SUB_MODEL, 1005);
-    assert.equal(toolCall(full, 'Researcher').kind, 'tool');
+    const researcher = toolCall(full, 'Researcher');
+    assert.equal(researcher.kind, 'tool');
+    assert.ok(researcher.input.includes('research #1005'), `arguments: ${researcher.input}`);
     assertCalculator(full, 1005, 'Sub_Calculator');
-    assertInsideParents(suite.proxy.spansOf(item.ctxflow.traceId));
+    const spans = suite.proxy.spansOf(item.ctxflow.traceId);
+    const sent = only(spans.filter((s) => s.name === 'invoke_agent Researcher'), 'sub-agent span');
+    assert.ok(String(attribute(sent, 'input.value')).includes('research #1005'), 'question of the sub-agent');
+    assert.ok(String(attribute(sent, 'output.value')).includes(answerOf(1005)), 'answer of the sub-agent');
+    assertInsideParents(spans);
   });
 
   test('AC-7 an agent that fails and continues gives one failed turn with the failed model call', async () => {
@@ -257,6 +349,15 @@ describe('Turn > Record', () => {
     assert.equal(full.text.prompt.text, 'boom #6');
     assert.equal(full.text.answer.text, null);
     assert.equal(only(chats(full), 'model call').status, 'error');
+
+    const spans = suite.proxy.spansOf(item.ctxflow.traceId);
+    const failed = only(sentModelCalls(spans), 'model call sent');
+    assert.equal(failed.status?.code, 2);
+    assert.ok(failed.status?.message, 'the error message, with Send Text on');
+    assert.ok(attribute(failed, 'error.type'), 'error.type of the failed call');
+    // No response: the model is the requested one.
+    assert.equal(attribute(failed, 'ctxflow.llm.model'), MODEL);
+    assert.equal(failed.name, `chat ${MODEL}`);
   });
 
   test('AC-8 Send Text off: no text in the request; structure, tokens, ids and hashes are there', async () => {
@@ -265,6 +366,9 @@ describe('Turn > Record', () => {
     assert.equal(item.ctxflow.sent, true);
     const raw = only(suite.proxy.rawOf(item.ctxflow.traceId), 'request');
     assert.doesNotMatch(raw, /SENTINEL/, 'question, answer, prompts, arguments and documents stay in n8n');
+    for (const text of [`7+${CALCULATOR_OFFSET}`, `${CALCULATOR_OFFSET + 7}`]) {
+      assert.ok(!raw.includes(text), `the calculator text ${text} stays in n8n`);
+    }
     const spans = suite.proxy.spansOf(item.ctxflow.traceId);
     for (const span of spans) {
       assert.equal(attribute(span, 'input.value'), undefined, `input of ${span.name}`);
@@ -296,9 +400,10 @@ describe('Turn > Record', () => {
     assert.equal(full.turn.status, 'error');
   });
 
-  for (const [path, what, reason, key] of [
-    ['down', 'ctxflow down', /connect|ECONNREFUSED|reach|unavailable|network|refused/i, () => suite.config.ingestKey],
-    ['badkey', 'a wrong key', /401|unauthori[sz]ed|key|credential|authori[sz]/i, () => WRONG_KEY],
+  const connection = /connect|ECONNREFUSED|ECONNRESET|unreachable|could not reach|network|timed? ?out/i;
+  for (const [path, what, reason, other, key] of [
+    ['down', 'ctxflow down', connection, /401/, () => suite.config.ingestKey],
+    ['badkey', 'a wrong key', /401|\bkey\b/i, connection, () => WRONG_KEY],
   ] as const) {
     test(`AC-9 ${what}: the workflow ends well, sent false and a reason without the key`, async () => {
       const item = only(await run(path, { q: question(8), conversationId: conversation() }), 'item');
@@ -307,6 +412,7 @@ describe('Turn > Record', () => {
       assert.equal(ctxflow.sent, false);
       assert.ok(ctxflow.warning, 'a warning with the reason');
       assert.match(ctxflow.warning, reason);
+      assert.doesNotMatch(ctxflow.warning, other);
       assert.ok(!JSON.stringify(item).includes(key()), 'the key is not in the item');
     });
   }

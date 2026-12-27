@@ -18,6 +18,8 @@ type Connections = Record<string, Record<string, { node: string; type: string; i
 
 /** What a test sets on the ctxflow node. Everything else keeps its default. */
 export interface RecordSettings {
+  /** Left out: the default, the node before. */
+  agentNode?: string;
   question: string;
   conversationId: string;
   options?: Record<string, unknown>;
@@ -73,6 +75,31 @@ function webhook(path: string): WorkflowNode {
 
 function splitOut(field: string): WorkflowNode {
   return node('Split', 'n8n-nodes-base.splitOut', 1, { fieldToSplitOut: field, options: {} });
+}
+
+function filterOut(text: string): WorkflowNode {
+  return node('Filter', 'n8n-nodes-base.filter', 2.2, {
+    conditions: {
+      options: { caseSensitive: true, leftValue: '', typeValidation: 'strict', version: 2 },
+      conditions: [
+        {
+          id: 'drop',
+          leftValue: '={{ $json.output }}',
+          rightValue: text,
+          operator: { type: 'string', operation: 'notContains' },
+        },
+      ],
+      combinator: 'and',
+    },
+    options: {},
+  });
+}
+
+function sortDescending(field: string): WorkflowNode {
+  return node('Sort', 'n8n-nodes-base.sort', 1, {
+    sortFieldsUi: { sortField: [{ fieldName: field, order: 'descending' }] },
+    options: {},
+  });
 }
 
 function model(bindings: Bindings, name: string, id: string): WorkflowNode {
@@ -135,6 +162,8 @@ export function ingestWorkflow(bindings: Bindings, path: string, store: string):
 export interface AgentShape {
   /** One item from the webhook, several items in one agent run, or a loop of one item each. */
   items?: 'one' | 'many' | 'loop';
+  /** Between the agent and ctxflow: drop the answers with this text and sort the rest, last first. */
+  dropAndReorder?: string;
   calculator?: boolean;
   /** In-memory vector store used as the tool `Policy_KB`. */
   store?: string;
@@ -154,7 +183,7 @@ export interface AgentShape {
 export function agentWorkflow(bindings: Bindings, path: string, shape: AgentShape): Record<string, unknown> {
   const items = shape.items ?? 'one';
   const graph = new Graph();
-  const input = { one: "$('Webhook').item.json.body", many: "$('Split').item.json", loop: "$('Split').item.json" }[items];
+  const input = { one: "$('Webhook').item.json.body", many: "$('Split').item.json", loop: "$('Loop').first(1, $runIndex).json" }[items];
   const options: Record<string, unknown> = { endUserId: 'user-42' };
   if (shape.sendText === false) options.sendText = false;
 
@@ -173,7 +202,12 @@ export function agentWorkflow(bindings: Bindings, path: string, shape: AgentShap
     ),
     model(bindings, 'Chat Model', MODEL),
     bindings.record(
-      { question: `={{ ${input}.q }}`, conversationId: `={{ ${input}.conversationId }}`, options },
+      {
+        agentNode: shape.dropAndReorder === undefined ? undefined : 'AI Agent',
+        question: `={{ ${input}.q }}`,
+        conversationId: `={{ ${input}.conversationId }}`,
+        options,
+      },
       shape.credential ?? 'good',
     ),
   );
@@ -187,7 +221,14 @@ export function agentWorkflow(bindings: Bindings, path: string, shape: AgentShap
     graph.link('Webhook', 'Split');
     if (items === 'many') {
       graph.link('Split', 'AI Agent');
-      graph.link('AI Agent', 'ctxflow');
+      if (shape.dropAndReorder === undefined) {
+        graph.link('AI Agent', 'ctxflow');
+      } else {
+        graph.add(filterOut(shape.dropAndReorder), sortDescending('output'));
+        graph.link('AI Agent', 'Filter');
+        graph.link('Filter', 'Sort');
+        graph.link('Sort', 'ctxflow');
+      }
     } else {
       graph.add(
         node('Loop', 'n8n-nodes-base.splitInBatches', 3, { options: {} }),
