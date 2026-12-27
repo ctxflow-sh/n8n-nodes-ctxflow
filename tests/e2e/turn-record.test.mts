@@ -1,0 +1,333 @@
+/** Turn > Record, end to end: a real n8n, a real ctxflow and a stub model. */
+import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
+import { after, before, describe, test } from 'node:test';
+import { required } from '../harness/config.mts';
+import type { FullTurn, ToolCall } from '../harness/ctxflow.mts';
+import { attribute, type OtlpSpan } from '../harness/proxy.mts';
+import { answerOf, MODEL, MODEL_DELAY_MS, RESPONSE_SUFFIX, SUB_MODEL, usageOf } from '../harness/stub-model.mts';
+import {
+  DOCUMENT_ID,
+  startSuite,
+  textHashCases,
+  WRONG_KEY,
+  type Suite,
+} from '../harness/suite.mts';
+
+const USER = 'user-42';
+
+interface Mark {
+  traceId: string;
+  spanId: string;
+  sent: boolean;
+  warning?: string;
+}
+
+type Item = Record<string, unknown> & { ctxflow: Mark };
+
+let suite: Suite;
+
+function conversation(): string {
+  return `test-${randomUUID()}`;
+}
+
+/** A question with the tag that the stub model reads. */
+function question(tag: number): string {
+  return `SENTINEL-QUESTION how long is the warranty of item #${tag}?`;
+}
+
+async function run(path: string, body: unknown): Promise<Item[]> {
+  const items = (await suite.n8n.webhook(path, body)) as Item[];
+  for (const item of items) assert.ok(item.ctxflow, `${path}: the item has no json.ctxflow`);
+  return items;
+}
+
+function only<T>(values: T[], what: string): T {
+  assert.equal(values.length, 1, `exactly one ${what}`);
+  return values[0] as T;
+}
+
+function toolCall(full: FullTurn, name: string): ToolCall & { input: string; output: string } {
+  const call = only(full.turn.toolCalls.filter((c) => c.toolName === name), `call of ${name}`);
+  const text = full.text.toolCalls.find((c) => c.toolCallId === call.id);
+  return { ...call, input: text?.input.text ?? '', output: text?.output.text ?? '' };
+}
+
+/** The calculator call of the item with this tag, with its arguments and result. */
+function assertCalculator(full: FullTurn, tag: number, name = 'Calculator'): void {
+  const call = toolCall(full, name);
+  assert.equal(call.kind, 'tool');
+  assert.equal(call.status, 'ok');
+  assert.ok(call.input.includes(`${tag}+100000`), `arguments of ${name}: ${call.input}`);
+  assert.ok(call.output.includes(`${100000 + tag}`), `result of ${name}: ${call.output}`);
+}
+
+/** The model calls of one model: how many, their provider and their exact tokens. */
+function assertModelLine(full: FullTurn, model: string, tag: number): void {
+  const usage = usageOf(model, tag);
+  const line = only(
+    (full.turn.cost?.lines ?? []).filter((l) => l.model === `${model}${RESPONSE_SUFFIX}`),
+    `cost line of ${model}`,
+  );
+  assert.equal(line.provider, 'openai');
+  assert.equal(line.calls, 2);
+  assert.equal(line.tokensIn, usage.tools.input + usage.answer.input);
+  assert.equal(line.tokensOut, usage.tools.output + usage.answer.output);
+}
+
+const chats = (full: FullTurn) => full.spans.filter((s) => s.name.startsWith('chat '));
+const nanos = (span: OtlpSpan) => ({
+  start: BigInt(span.startTimeUnixNano),
+  end: BigInt(span.endTimeUnixNano),
+});
+
+function assertInsideParents(spans: OtlpSpan[]): void {
+  for (const span of spans) {
+    if (!span.parentSpanId) continue;
+    const parent = spans.find((s) => s.spanId === span.parentSpanId);
+    assert.ok(parent, `the parent of ${span.name} is in the trace`);
+    assert.ok(nanos(span).start >= nanos(parent).start, `${span.name} starts inside ${parent.name}`);
+    assert.ok(nanos(span).end <= nanos(parent).end, `${span.name} ends inside ${parent.name}`);
+  }
+}
+
+describe('Turn > Record', () => {
+  before(async () => {
+    suite = await startSuite({
+      binary: required('CTXFLOW_TEST_N8N_BIN'),
+      packageDir: required('CTXFLOW_TEST_PACKAGE_DIR'),
+    });
+  });
+
+  after(async () => {
+    await suite?.stop();
+  });
+
+  describe('one agent run with model, memory, calculator and vector store', () => {
+    const id = conversation();
+    let item: Item;
+    let full: FullTurn;
+    let turnCount: number;
+
+    before(async () => {
+      item = only(await run('chat', { q: question(1), conversationId: id }), 'item');
+      const read = await suite.ctxflow.turns(id, 1);
+      turnCount = read.conversation.turnCount;
+      full = only(read.turns, 'turn');
+      assert.equal(full.text.storeText, true, 'set "Store text" on in the project of the environment');
+    });
+
+    test('AC-1 one turn with conversation, user, question, answer and status ok', () => {
+      assert.equal(turnCount, 1);
+      assert.equal(full.turn.conversationKey, id);
+      assert.equal(full.turn.principalRef, USER);
+      assert.equal(full.turn.status, 'ok');
+      assert.equal(full.text.prompt.text, question(1));
+      assert.equal(full.text.answer.text, answerOf(1));
+    });
+
+    test('AC-1 two model calls with model, provider and exact tokens', () => {
+      assert.equal(chats(full).length, 2);
+      assert.equal(full.turn.cost?.totalCalls, 2);
+      assertModelLine(full, MODEL, 1);
+    });
+
+    test('AC-1 the calculator call with arguments and result, and one retrieval with the document id', () => {
+      assert.equal(full.turn.toolCalls.length, 2);
+      assertCalculator(full, 1);
+      const retrieval = toolCall(full, 'Policy_KB');
+      assert.equal(retrieval.kind, 'retrieval');
+      assert.equal(retrieval.status, 'ok');
+      const document = only(retrieval.contextItems, 'retrieved document');
+      assert.equal(document.ref, DOCUMENT_ID);
+      assert.equal(document.hasContentHash, true);
+      assert.deepEqual(document.declaredSource, { 'ctxflow.source_id': DOCUMENT_ID });
+    });
+
+    test('AC-2 the turn starts at the first call and holds the times of all its children', () => {
+      const spans = suite.proxy.spansOf(item.ctxflow.traceId);
+      const root = only(spans.filter((s) => !s.parentSpanId), 'root span');
+      assertInsideParents(spans);
+      const models = spans
+        .filter((s) => s.name.startsWith('chat '))
+        .sort((a, b) => Number(nanos(a).start - nanos(b).start));
+      assert.equal(models.length, 2);
+      assert.ok(nanos(root).start <= nanos(models[0] as OtlpSpan).start);
+      // Both model answers take time, so a turn of only the last part of the agent is shorter.
+      assert.ok(nanos(root).end - nanos(root).start >= BigInt(2 * MODEL_DELAY_MS) * 1_000_000n);
+      // The same in what the user reads.
+      const started = Date.parse(full.turn.startedAt ?? '');
+      const ended = Date.parse(full.turn.endedAt ?? '');
+      for (const span of full.spans) {
+        assert.ok(Date.parse(span.startedAt) >= started, `${span.name} starts inside the turn`);
+        assert.ok(Date.parse(span.endedAt) <= ended, `${span.name} ends inside the turn`);
+      }
+      assert.ok(ended - started >= 2 * MODEL_DELAY_MS);
+    });
+
+    test('AC-3 the item goes on unchanged, with the ids that ctxflow shows', () => {
+      const { ctxflow, ...rest } = item;
+      assert.deepEqual(rest, { output: answerOf(1) });
+      assert.equal(ctxflow.sent, true);
+      assert.equal('warning' in ctxflow, false, `warning: ${ctxflow.warning}`);
+      assert.match(ctxflow.traceId, /^[0-9a-f]{32}$/);
+      assert.match(ctxflow.spanId, /^[0-9a-f]{16}$/);
+      assert.equal(full.turn.traceId, ctxflow.traceId);
+      const root = only(full.spans.filter((s) => !s.parentSpanId), 'root span');
+      assert.equal(root.spanId, ctxflow.spanId);
+    });
+  });
+
+  test('AC-4 a loop of two items gives two turns, each with its own calls', async () => {
+    const id = conversation();
+    const tags = [11, 22];
+    const items = await run('loop', { items: tags.map((tag) => ({ q: question(tag), conversationId: id })) });
+    assert.equal(items.length, 2);
+    const { conversation: found, turns } = await suite.ctxflow.turns(id, 2);
+    assert.equal(found.turnCount, 2);
+    assert.equal(turns.length, 2);
+    for (const tag of tags) {
+      const full = only(turns.filter((t) => t.text.prompt.text === question(tag)), `turn of #${tag}`);
+      const item = only(items.filter((i) => i.ctxflow.traceId === full.turn.traceId), `item of #${tag}`);
+      assert.equal(item.ctxflow.sent, true);
+      assert.equal('warning' in item.ctxflow, false, `warning: ${item.ctxflow.warning}`);
+      assert.equal(full.text.answer.text, answerOf(tag));
+      assert.equal(chats(full).length, 2);
+      assertModelLine(full, MODEL, tag);
+      assert.equal(full.turn.toolCalls.length, 1);
+      assertCalculator(full, tag);
+    }
+  });
+
+  test('AC-5 two items in one agent run: own question and tools, no model calls, a warning', async () => {
+    const id = conversation();
+    const tags = [33, 44];
+    const items = await run('many', { items: tags.map((tag) => ({ q: question(tag), conversationId: id })) });
+    assert.equal(items.length, 2);
+    const { turns } = await suite.ctxflow.turns(id, 2);
+    assert.equal(turns.length, 2);
+    for (const tag of tags) {
+      const full = only(turns.filter((t) => t.text.prompt.text === question(tag)), `turn of #${tag}`);
+      const item = only(items.filter((i) => i.ctxflow.traceId === full.turn.traceId), `item of #${tag}`);
+      assert.equal(item.ctxflow.sent, true);
+      assert.ok(item.ctxflow.warning, 'the warning says that the model calls are not sent');
+      assert.match(item.ctxflow.warning, /model/i);
+      assert.equal(full.text.answer.text, answerOf(tag));
+      assert.equal(chats(full).length, 0);
+      assert.equal(full.turn.toolCalls.length, 1);
+      assertCalculator(full, tag);
+    }
+  });
+
+  test('AC-6 a sub-agent is inside its tool call, and the conversation has one turn', async () => {
+    const id = conversation();
+    const item = only(await run('sub', { q: question(5), conversationId: id }), 'item');
+    assert.equal(item.ctxflow.sent, true);
+    const { conversation: found, turns } = await suite.ctxflow.turns(id, 1);
+    assert.equal(found.turnCount, 1);
+    const full = only(turns, 'turn');
+    assert.equal(full.text.prompt.text, question(5));
+    assert.equal(full.text.answer.text, answerOf(5));
+    const span = (name: string) => only(full.spans.filter((s) => s.name === name), `span ${name}`);
+    const root = span('invoke_agent AI Agent');
+    const call = span('execute_tool Researcher');
+    const sub = span('invoke_agent Researcher');
+    assert.equal(call.parentSpanId, root.spanId);
+    assert.equal(sub.parentSpanId, call.spanId);
+    assert.equal(span('execute_tool Sub_Calculator').parentSpanId, sub.spanId);
+    assert.equal(chats(full).filter((c) => c.parentSpanId === root.spanId).length, 2);
+    assert.equal(chats(full).filter((c) => c.parentSpanId === sub.spanId).length, 2);
+    // The stub asks the sub-agent about item #1005.
+    assertModelLine(full, MODEL, 5);
+    assertModelLine(full, SUB_MODEL, 1005);
+    assert.equal(toolCall(full, 'Researcher').kind, 'tool');
+    assertCalculator(full, 1005, 'Sub_Calculator');
+    assertInsideParents(suite.proxy.spansOf(item.ctxflow.traceId));
+  });
+
+  test('AC-7 an agent that fails and continues gives one failed turn with the failed model call', async () => {
+    const id = conversation();
+    const item = only(await run('fail', { q: 'boom #6', conversationId: id }), 'item');
+    assert.ok(item.error, 'the item of the agent goes on');
+    assert.equal(item.ctxflow.sent, true);
+    const { conversation: found, turns } = await suite.ctxflow.turns(id, 1);
+    assert.equal(found.turnCount, 1);
+    const full = only(turns, 'turn');
+    assert.equal(full.turn.status, 'error');
+    assert.equal(full.text.prompt.text, 'boom #6');
+    assert.equal(full.text.answer.text, null);
+    assert.equal(only(chats(full), 'model call').status, 'error');
+  });
+
+  test('AC-8 Send Text off: no text in the request; structure, tokens, ids and hashes are there', async () => {
+    const id = conversation();
+    const item = only(await run('secret', { q: question(7), conversationId: id }), 'item');
+    assert.equal(item.ctxflow.sent, true);
+    const raw = only(suite.proxy.rawOf(item.ctxflow.traceId), 'request');
+    assert.doesNotMatch(raw, /SENTINEL/, 'question, answer, prompts, arguments and documents stay in n8n');
+    const spans = suite.proxy.spansOf(item.ctxflow.traceId);
+    for (const span of spans) {
+      assert.equal(attribute(span, 'input.value'), undefined, `input of ${span.name}`);
+      assert.equal(attribute(span, 'output.value'), undefined, `output of ${span.name}`);
+    }
+    const retrieval = only(spans.filter((s) => s.name === 'execute_tool Policy_KB'), 'retrieval span');
+    assert.deepEqual(attribute(retrieval, 'ctxflow.retrieval.item_ids'), [DOCUMENT_ID]);
+    assert.match(String(attribute(retrieval, 'ctxflow.retrieval.item_hashes')), /^[0-9a-f]{64}$/);
+
+    const full = only((await suite.ctxflow.turns(id, 1)).turns, 'turn');
+    assert.equal(full.spans.length, 5);
+    assertModelLine(full, MODEL, 7);
+    assert.equal(full.turn.toolCalls.length, 2);
+    assert.equal(only(toolCall(full, 'Policy_KB').contextItems, 'document').hasContentHash, true);
+    assert.equal(full.text.prompt.text, null);
+    assert.equal(full.text.answer.text, null);
+  });
+
+  test('AC-8 Send Text off: the error message stays in n8n', async () => {
+    const id = conversation();
+    const item = only(await run('secretfail', { q: 'boom SENTINEL-QUESTION', conversationId: id }), 'item');
+    assert.equal(item.ctxflow.sent, true);
+    const raw = only(suite.proxy.rawOf(item.ctxflow.traceId), 'request');
+    assert.doesNotMatch(raw, /SENTINEL|model refused|boom/);
+    const spans = suite.proxy.spansOf(item.ctxflow.traceId);
+    assert.ok(spans.some((s) => s.status?.code === 2), 'the failure is still marked');
+    for (const span of spans) assert.ok(!span.status?.message, `message of ${span.name}`);
+    const full = only((await suite.ctxflow.turns(id, 1)).turns, 'turn');
+    assert.equal(full.turn.status, 'error');
+  });
+
+  for (const [path, what, reason, key] of [
+    ['down', 'ctxflow down', /connect|ECONNREFUSED|reach|unavailable|network|refused/i, () => suite.config.ingestKey],
+    ['badkey', 'a wrong key', /401|unauthori[sz]ed|key|credential|authori[sz]/i, () => WRONG_KEY],
+  ] as const) {
+    test(`AC-9 ${what}: the workflow ends well, sent false and a reason without the key`, async () => {
+      const item = only(await run(path, { q: question(8), conversationId: conversation() }), 'item');
+      const { ctxflow, ...rest } = item;
+      assert.deepEqual(rest, { output: answerOf(8) });
+      assert.equal(ctxflow.sent, false);
+      assert.ok(ctxflow.warning, 'a warning with the reason');
+      assert.match(ctxflow.warning, reason);
+      assert.ok(!JSON.stringify(item).includes(key()), 'the key is not in the item');
+    });
+  }
+
+  test('text hashes of the retrieved documents equal the vectors of the SDKs', async () => {
+    const cases = await textHashCases();
+    const id = conversation();
+    const item = only(await run('vectors', { q: question(9), conversationId: id }), 'item');
+    assert.equal(item.ctxflow.sent, true);
+    const span = only(
+      suite.proxy.spansOf(item.ctxflow.traceId).filter((s) => s.name === 'execute_tool Policy_KB'),
+      'retrieval span',
+    );
+    const ids = attribute(span, 'ctxflow.retrieval.item_ids') as string[];
+    const hashes = attribute(span, 'ctxflow.retrieval.item_hashes') as string[];
+    assert.equal(ids.length, cases.length);
+    assert.equal(hashes.length, cases.length);
+    // A text with no hash is sent as "".
+    assert.deepEqual(
+      Object.fromEntries(ids.map((source, i) => [source, hashes[i]])),
+      Object.fromEntries(cases.map((c) => [c.source, c.hash ?? ''])),
+    );
+  });
+});
