@@ -454,6 +454,39 @@ describe('Turn > Record', () => {
     assert.equal(full.turn.status, 'error');
   });
 
+  test('AC-8 Send Text off: an argument called `tool` is not taken for the name of the tool', async () => {
+    const id = conversation();
+    const lookups = suite.model.lookups.length;
+    const item = only(await run('toolarg', { q: `${question(10)} twice`, conversationId: id }), 'item');
+    // The tool ran in two rounds, each with its own argument.
+    assert.deepEqual(
+      suite.model.lookups.slice(lookups).map((url) => /SENTINEL-TOOL-ARG-\d/.exec(url)?.[0]),
+      ['SENTINEL-TOOL-ARG-0', 'SENTINEL-TOOL-ARG-1'],
+    );
+    assert.equal(item.ctxflow.sent, true);
+    const raw = only(suite.proxy.rawOf(item.ctxflow.traceId), 'request');
+    assert.doesNotMatch(raw, /SENTINEL/, 'the argument stays in n8n');
+    const calls = suite.proxy.spansOf(item.ctxflow.traceId).filter((s) => s.name.startsWith('execute_tool '));
+    assert.deepEqual(
+      calls.map((s) => [s.name, attribute(s, 'ctxflow.tool.name')]),
+      [['execute_tool Lookup', 'Lookup'], ['execute_tool Lookup', 'Lookup']],
+    );
+    const full = only((await suite.ctxflow.turns(id, 1)).turns, 'turn');
+    assert.deepEqual(full.turn.toolCalls.map((c) => c.toolName), ['Lookup', 'Lookup']);
+  });
+
+  test('AC-8 Send Text that gives nothing sends no text and warns', async () => {
+    const id = conversation();
+    const item = only(await run('nosendtext', { q: question(13), conversationId: id }), 'item');
+    assert.equal(item.ctxflow.sent, true);
+    const raw = only(suite.proxy.rawOf(item.ctxflow.traceId), 'request');
+    assert.doesNotMatch(raw, /SENTINEL/, 'question, answer, prompts, arguments and documents stay in n8n');
+    for (const text of [`13+${CALCULATOR_OFFSET}`, `${CALCULATOR_OFFSET + 13}`]) {
+      assert.ok(!raw.includes(text), `the calculator text ${text} stays in n8n`);
+    }
+    assert.match(item.ctxflow.warning ?? '', /send ?text/i, 'the warning names Send Text');
+  });
+
   const connection = /connect|ECONNREFUSED|ECONNRESET|unreachable|could not reach|network|timed? ?out/i;
   for (const [path, what, reason, other, key] of [
     ['down', 'ctxflow down', connection, /401/, () => suite.config.ingestKey],

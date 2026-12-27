@@ -167,6 +167,8 @@ export interface AgentShape {
   /** Between the agent and ctxflow: drop the answers with this text and sort the rest, last first. */
   dropAndReorder?: string;
   calculator?: boolean;
+  /** HTTP Request Tool `Lookup`, whose only argument is called `tool`. */
+  lookup?: boolean;
   /** In-memory vector store used as the tool `Policy_KB`. */
   store?: string;
   memory?: boolean;
@@ -176,7 +178,8 @@ export interface AgentShape {
   secondAgent?: boolean;
   systemMessage?: string;
   continueOnFail?: boolean;
-  sendText?: boolean;
+  /** A text is an expression. */
+  sendText?: boolean | string;
   credential?: string;
 }
 
@@ -189,7 +192,7 @@ export function agentWorkflow(bindings: Bindings, path: string, shape: AgentShap
   const graph = new Graph();
   const input = { one: "$('Webhook').item.json.body", many: "$('Split').item.json", loop: "$('Loop').first(1, $runIndex).json" }[items];
   const options: Record<string, unknown> = { endUserId: 'user-42' };
-  if (shape.sendText === false) options.sendText = false;
+  if (shape.sendText !== undefined) options.sendText = shape.sendText;
 
   graph.add(
     webhook(path),
@@ -290,6 +293,20 @@ export function agentWorkflow(bindings: Bindings, path: string, shape: AgentShap
   if (shape.calculator) {
     graph.add(node('Calculator', `${LANGCHAIN}toolCalculator`, 1, {}));
     graph.link('Calculator', 'AI Agent', 'ai_tool');
+  }
+  if (shape.lookup) {
+    graph.add(
+      node('Lookup', 'n8n-nodes-base.httpRequestTool', 4.2, {
+        toolDescription: 'Looks something up',
+        url: `${bindings.modelUrl}/lookup`,
+        sendQuery: true,
+        queryParameters: {
+          parameters: [{ name: 'q', value: "={{ $fromAI('tool', 'What to look up', 'string') }}" }],
+        },
+        options: {},
+      }),
+    );
+    graph.link('Lookup', 'AI Agent', 'ai_tool');
   }
   if (shape.subAgent) {
     graph.add(
