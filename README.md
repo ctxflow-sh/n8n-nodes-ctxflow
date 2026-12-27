@@ -154,6 +154,9 @@ setting of the workflow applies to the execution.
   When they are not sent, `warning` says so.
 - With On Error = **Continue (using error output)**, the item leaves the ctxflow node through its
   normal output.
+- With AI Agent versions before 3, n8n does not always say which run of the agent called a tool. The
+  node tells it from the times of the runs, and leaves the call out with a `warning` when two runs of
+  the agent overlap.
 - Documents are recognized only for vector store nodes used directly as a tool of the agent, with
   their metadata included.
 - What happens inside another workflow that a tool calls is not sent.
