@@ -11,9 +11,7 @@ import { BASE_URL_SUFFIX } from '../nodes/Ctxflow/baseUrl';
 export class CtxflowApi implements ICredentialType {
 	name = 'ctxflowApi';
 
-	// The product name is written in lower case.
-	// eslint-disable-next-line n8n-nodes-base/cred-class-field-display-name-miscased
-	displayName = 'ctxflow API';
+	displayName = 'Ctxflow API';
 
 	icon: Icon = { light: 'file:../icons/ctxflow.svg', dark: 'file:../icons/ctxflow.dark.svg' };
 
