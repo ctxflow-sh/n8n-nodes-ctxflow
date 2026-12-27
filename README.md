@@ -129,9 +129,9 @@ Credentials, model options and the data of other nodes are not sent.
 
 With **Send Text** off, the question, the answer, the messages, the generated text, the tool
 arguments, the tool results and the error messages are not sent. IDs, names, tokens and text hashes
-are still sent. Texts are also not sent when the value of **Send Text** is
-not exactly true or false, for example when its expression gives nothing. The node does the same when the redaction setting of the workflow applies to the
-execution.
+are still sent. Texts are also not sent when the value of **Send Text** is not exactly true or
+false, for example when its expression gives nothing. The node does the same when the redaction
+setting of the workflow applies to the execution.
 
 ## Limits
 
