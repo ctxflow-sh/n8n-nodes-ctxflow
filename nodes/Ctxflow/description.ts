@@ -1,0 +1,98 @@
+import type { INodeProperties } from 'n8n-workflow';
+
+const forRecordTurn = { show: { resource: ['turn'], operation: ['record'] } };
+
+export const properties: INodeProperties[] = [
+	{
+		displayName: 'Resource',
+		name: 'resource',
+		type: 'options',
+		noDataExpression: true,
+		options: [{ name: 'Turn', value: 'turn' }],
+		default: 'turn',
+	},
+	{
+		displayName: 'Operation',
+		name: 'operation',
+		type: 'options',
+		noDataExpression: true,
+		displayOptions: { show: { resource: ['turn'] } },
+		options: [
+			{
+				name: 'Record',
+				value: 'record',
+				action: 'Record a turn',
+				description: 'Send what an AI Agent did for one question',
+			},
+		],
+		default: 'record',
+	},
+	{
+		displayName: 'AI Agent Node',
+		name: 'agentNode',
+		type: 'string',
+		default: '={{ $prevNode.name }}',
+		displayOptions: forRecordTurn,
+		description: 'Name of the AI Agent node of the turn',
+	},
+	{
+		displayName: 'Question',
+		name: 'question',
+		type: 'string',
+		required: true,
+		default: '',
+		displayOptions: forRecordTurn,
+		placeholder: "e.g. {{ $('Webhook').item.json.body.question }}",
+		description:
+			"Text of the user. With a chat trigger, the chatInput field of 'When chat message received'. With a webhook, a field of its body, such as body.question of 'Webhook'.",
+	},
+	{
+		displayName: 'Answer',
+		name: 'answer',
+		type: 'string',
+		default: '={{ $json.output }}',
+		displayOptions: forRecordTurn,
+		description: 'Text of the agent',
+	},
+	{
+		displayName: 'Conversation ID',
+		name: 'conversationId',
+		type: 'string',
+		default: '',
+		displayOptions: forRecordTurn,
+		description: 'Turns with the same ID are one conversation',
+	},
+	{
+		displayName: 'Options',
+		name: 'options',
+		type: 'collection',
+		placeholder: 'Add option',
+		default: {},
+		displayOptions: forRecordTurn,
+		options: [
+			{
+				displayName: 'Document ID Field',
+				name: 'documentIdField',
+				type: 'string',
+				default: 'source',
+				description:
+					'Metadata field of the retrieved documents that holds the ID of the source document',
+			},
+			{
+				displayName: 'End User ID',
+				name: 'endUserId',
+				type: 'string',
+				default: '',
+				description: 'ID of the person who asked',
+			},
+			{
+				displayName: 'Send Text',
+				name: 'sendText',
+				type: 'boolean',
+				default: true,
+				description:
+					'Whether to send text. When off, no question, answer, prompts, tool arguments, tool results or error messages leave n8n.',
+			},
+		],
+	},
+];

@@ -1,0 +1,18 @@
+{
+	"node": "@ctxflow/n8n-nodes-observer.ctxflow",
+	"nodeVersion": "1.0",
+	"codexVersion": "1.0",
+	"categories": ["Development"],
+	"resources": {
+		"credentialDocumentation": [
+			{
+				"url": "https://github.com/ctxflow-sh/n8n-nodes-ctxflow?tab=readme-ov-file#credential"
+			}
+		],
+		"primaryDocumentation": [
+			{
+				"url": "https://github.com/ctxflow-sh/n8n-nodes-ctxflow?tab=readme-ov-file"
+			}
+		]
+	}
+}
