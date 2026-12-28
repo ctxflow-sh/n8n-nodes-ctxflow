@@ -167,6 +167,8 @@ export interface AgentShape {
   /** Between the agent and ctxflow: drop the answers with this text and sort the rest, last first. */
   dropAndReorder?: string;
   calculator?: boolean;
+  /** Each item brings its End User ID as `userId`. */
+  userPerItem?: boolean;
   /** HTTP Request Tool `Lookup`, whose only argument is called `tool`. */
   lookup?: boolean;
   /** In-memory vector store used as the tool `Policy_KB`. */
@@ -192,6 +194,7 @@ export function agentWorkflow(bindings: Bindings, path: string, shape: AgentShap
   const graph = new Graph();
   const input = { one: "$('Webhook').item.json.body", many: "$('Split').item.json", loop: "$('Loop').first(1, $runIndex).json" }[items];
   const options: Record<string, unknown> = { endUserId: 'user-42' };
+  if (shape.userPerItem) options.endUserId = `={{ ${input}.userId }}`;
   if (shape.sendText !== undefined) options.sendText = shape.sendText;
 
   graph.add(

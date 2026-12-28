@@ -44,7 +44,14 @@ function signal(child: ChildProcess, name: NodeJS.Signals): void {
   }
 }
 
-export async function startN8n(options: { binary: string; packageDir: string }): Promise<N8n> {
+export interface N8nOptions {
+  binary: string;
+  packageDir: string;
+  /** Export the traces of n8n: base URL of the receiver, without `/v1/traces`, and its key. */
+  otel?: { endpoint: string; key: string };
+}
+
+export async function startN8n(options: N8nOptions): Promise<N8n> {
   const userFolder = await mkdtemp(join(tmpdir(), 'ctxflow-n8n-test-'));
   await install(options.packageDir, userFolder);
   const port = await freePort();
@@ -69,6 +76,13 @@ export async function startN8n(options: { binary: string; packageDir: string }):
       N8N_VERSION_NOTIFICATIONS_ENABLED: 'false',
       N8N_TEMPLATES_ENABLED: 'false',
       N8N_PERSONALIZATION_ENABLED: 'false',
+      ...(options.otel && {
+        N8N_OTEL_ENABLED: 'true',
+        // Send the spans soon: the default batch waits 5 s.
+        OTEL_BSP_SCHEDULE_DELAY: '500',
+        N8N_OTEL_EXPORTER_OTLP_ENDPOINT: options.otel.endpoint,
+        N8N_OTEL_EXPORTER_OTLP_HEADERS: `Authorization=Bearer ${options.otel.key}`,
+      }),
     },
   });
   const collect = (chunk: Buffer) => {
