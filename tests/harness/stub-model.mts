@@ -57,7 +57,7 @@ function textOf(message: ChatMessage | undefined): string {
 
 function argumentsOf(tool: string, tag: number, round: number): string {
   // An argument called `tool`, which must not be taken for the name of the tool.
-  if (/lookup/i.test(tool)) return JSON.stringify({ tool: `SENTINEL-TOOL-ARG-${round}` });
+  if (/lookup/i.test(tool)) return JSON.stringify({ tool: `SENTINEL-TOOL-ARG-${round}-item-${tag}` });
   if (/calculator/i.test(tool)) return JSON.stringify({ input: `${tag}+${CALCULATOR_OFFSET}` });
   if (/researcher/i.test(tool)) return JSON.stringify({ input: `research #${tag + 1000}` });
   return JSON.stringify({ input: `SENTINEL-ARGS warranty #${tag}` });
@@ -151,7 +151,9 @@ export async function startStubModel(): Promise<StubModel> {
     if (request.method === 'GET') {
       if (request.url?.includes('/lookup')) {
         lookups.push(request.url);
-        send(response, 200, { found: true });
+        // The result repeats the argument, so that each call has its own.
+        const asked = new URL(request.url, 'http://stub').searchParams.get('q');
+        send(response, 200, { found: asked });
         return;
       }
       send(response, 200, {
