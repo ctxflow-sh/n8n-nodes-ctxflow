@@ -164,6 +164,10 @@ export function ingestWorkflow(bindings: Bindings, path: string, store: string):
 export interface AgentShape {
   /** One item from the webhook, several items in one agent run, or a loop of one item each. */
   items?: 'one' | 'many' | 'loop';
+  /** Loop only: ctxflow on the "done" output, with the items of all the iterations. */
+  onDone?: boolean;
+  /** Version of the AI Agent node; left out: 3. */
+  agentVersion?: number;
   /** Between the agent and ctxflow: drop the answers with this text and sort the rest, last first. */
   dropAndReorder?: string;
   calculator?: boolean;
@@ -190,7 +194,8 @@ export interface AgentShape {
 export function agentWorkflow(bindings: Bindings, path: string, shape: AgentShape): Record<string, unknown> {
   const items = shape.items ?? 'one';
   const graph = new Graph();
-  const input = { one: "$('Webhook').item.json.body", many: "$('Split').item.json", loop: "$('Loop').first(1, $runIndex).json" }[items];
+  const inLoop = shape.onDone ? "$('Split').all()[$itemIndex].json" : "$('Loop').first(1, $runIndex).json";
+  const input = { one: "$('Webhook').item.json.body", many: "$('Split').item.json", loop: inLoop }[items];
   const options: Record<string, unknown> = { endUserId: 'user-42' };
   if (shape.sendText !== undefined) options.sendText = shape.sendText;
 
@@ -199,7 +204,7 @@ export function agentWorkflow(bindings: Bindings, path: string, shape: AgentShap
     node(
       'AI Agent',
       `${LANGCHAIN}agent`,
-      3,
+      shape.agentVersion ?? 3,
       {
         promptType: 'define',
         text: items === 'one' ? '={{ $json.body.q }}' : '={{ $json.q }}',
@@ -210,7 +215,8 @@ export function agentWorkflow(bindings: Bindings, path: string, shape: AgentShap
     model(bindings, 'Chat Model', MODEL),
     bindings.record(
       {
-        agentNode: shape.dropAndReorder === undefined && !shape.secondAgent ? undefined : 'AI Agent',
+        agentNode:
+          shape.dropAndReorder === undefined && !shape.secondAgent && !shape.onDone ? undefined : 'AI Agent',
         answer: shape.secondAgent ? "={{ $('AI Agent').first(0, $runIndex).json.output }}" : undefined,
         question: `={{ ${input}.q }}`,
         conversationId: `={{ ${input}.conversationId }}`,
@@ -237,6 +243,12 @@ export function agentWorkflow(bindings: Bindings, path: string, shape: AgentShap
         graph.link('Filter', 'Sort');
         graph.link('Sort', 'ctxflow');
       }
+    } else if (shape.onDone) {
+      graph.add(node('Loop', 'n8n-nodes-base.splitInBatches', 3, { options: {} }));
+      graph.link('Split', 'Loop');
+      graph.link('Loop', 'ctxflow', 'main', 0);
+      graph.link('Loop', 'AI Agent', 'main', 1);
+      graph.link('AI Agent', 'Loop');
     } else {
       graph.add(
         node('Loop', 'n8n-nodes-base.splitInBatches', 3, { options: {} }),

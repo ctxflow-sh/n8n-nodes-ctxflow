@@ -91,6 +91,48 @@ function sentModelCalls(spans: OtlpSpan[]): OtlpSpan[] {
     .sort((a, b) => Number(nanos(a).start - nanos(b).start));
 }
 
+/** What ctxflow shows and what was sent for the turn of one item of a loop. */
+interface ItemTurn {
+  tag: number;
+  full: FullTurn;
+  spans: OtlpSpan[];
+  warning: string | undefined;
+}
+
+/**
+ * Run a loop of items, each with its own conversation and texts, and read the turn of each.
+ * It fails unless every item was sent and ctxflow shows its turn with its question and
+ * answer, so that what is checked next cannot pass because nothing was sent.
+ */
+async function itemTurns(path: string, inputs: { tag: number; q: string }[]): Promise<ItemTurn[]> {
+  const items = inputs.map((input) => ({ ...input, conversationId: conversation() }));
+  const out = await run(path, { items });
+  assert.equal(out.length, items.length);
+  return Promise.all(
+    items.map(async ({ tag, q, conversationId }) => {
+      const item = only(out.filter((i) => i.output === answerOf(tag)), `item of #${tag}`);
+      assert.equal(item.ctxflow.sent, true, `item #${tag}: ${item.ctxflow.warning}`);
+      const { conversation: found, turns } = await suite.ctxflow.turns(conversationId, 1);
+      assert.equal(found.turnCount, 1, `turns of the conversation of #${tag}`);
+      const full = only(turns, `turn of #${tag}`);
+      assert.equal(full.turn.traceId, item.ctxflow.traceId, `trace of #${tag}`);
+      assert.equal(full.text.prompt.text, q, `question of #${tag}`);
+      assert.equal(full.text.answer.text, answerOf(tag), `answer of #${tag}`);
+      const spans = suite.proxy.spansOf(item.ctxflow.traceId);
+      assert.ok(spans.some((s) => !s.parentSpanId), `the turn of #${tag} was sent`);
+      return { tag, full, spans, warning: item.ctxflow.warning };
+    }),
+  );
+}
+
+/** The tool calls of a turn as ctxflow shows them: their arguments and results. */
+function shownToolTexts(full: FullTurn): string[] {
+  return full.turn.toolCalls.map((call) => {
+    const text = full.text.toolCalls.find((c) => c.toolCallId === call.id);
+    return `${text?.input.text ?? ''} ${text?.output.text ?? ''}`;
+  });
+}
+
 /** The attribute names of the table of the spec, per kind of span. */
 const AGENT_ATTRIBUTES = [
   'ctxflow.agent.operation',
@@ -320,6 +362,78 @@ describe('Turn > Record', () => {
       assert.equal(line.tokensIn, usage.input);
       assert.equal(line.tokensOut, usage.output);
     }
+  });
+
+  test('AC-14 ctxflow after the loop: no turn holds the calls or tokens of another item', async () => {
+    const tags = [61, 72, 83];
+    const turns = await itemTurns('done', tags.map((tag) => ({ tag, q: question(tag) })));
+    const wrong: string[] = [];
+    for (const { tag, full, spans, warning } of turns) {
+      const usage = usageOf(MODEL, tag);
+      const ownTokens = [usage.tools.input, usage.answer.input];
+      const sent = JSON.stringify(spans);
+      for (const other of tags.filter((t) => t !== tag)) {
+        for (const [what, text] of [
+          ['tool argument', `${other}+${CALCULATOR_OFFSET}`],
+          ['tool result', `${CALCULATOR_OFFSET + other}`],
+          ['question or answer', `#${other}`],
+        ] as const) {
+          if (sent.includes(text)) wrong.push(`turn #${tag} was sent with a ${what} of #${other}`);
+          if (shownToolTexts(full).some((shown) => shown.includes(text))) {
+            wrong.push(`turn #${tag} shows a ${what} of #${other}`);
+          }
+        }
+      }
+      const calls = sentModelCalls(spans);
+      for (const call of calls) {
+        const tokens = Number(attribute(call, 'ctxflow.llm.tokens.input'));
+        if (!ownTokens.includes(tokens)) {
+          wrong.push(`turn #${tag} was sent with a model call of ${tokens} input tokens, not its own`);
+        }
+      }
+      const shown = full.turn.tokensIn ?? 0;
+      if (![0, ...ownTokens, usage.tools.input + usage.answer.input].includes(shown)) {
+        wrong.push(`turn #${tag} shows ${shown} input tokens, not its own`);
+      }
+      const tools = spans.filter((s) => s.name.startsWith('execute_tool '));
+      const missing = calls.length < 2 || tools.length < 1 || chats(full).length < 2 || full.turn.toolCalls.length < 1;
+      if (missing && !warning) wrong.push(`turn #${tag} lacks calls and has no warning`);
+    }
+    assert.deepEqual(wrong, []);
+  });
+
+  test('AC-15 older agent in a loop: each turn has only its own tool calls', async () => {
+    const lookups = suite.model.lookups.length;
+    const inputs = [
+      { tag: 14, q: `${question(14)} twice`, calls: 2 },
+      { tag: 25, q: question(25), calls: 1 },
+    ];
+    const turns = await itemTurns('older', inputs);
+    // The tool ran twice for the first item and once for the second.
+    assert.deepEqual(
+      suite.model.lookups.slice(lookups).map((url) => /SENTINEL-TOOL-ARG-\d-item-\d+/.exec(url)?.[0]),
+      ['SENTINEL-TOOL-ARG-0-item-14', 'SENTINEL-TOOL-ARG-1-item-14', 'SENTINEL-TOOL-ARG-0-item-25'],
+    );
+    const wrong: string[] = [];
+    for (const { tag, full, spans, warning } of turns) {
+      const expected = only(inputs.filter((i) => i.tag === tag), 'input').calls;
+      const sent = spans
+        .filter((s) => s.name.startsWith('execute_tool '))
+        .map((s) => `${String(attribute(s, 'input.value'))} ${String(attribute(s, 'output.value'))}`);
+      for (const [where, calls] of [['sent', sent], ['shown', shownToolTexts(full)]] as const) {
+        for (const call of calls) {
+          const items = [...call.matchAll(/SENTINEL-TOOL-ARG-\d-item-(\d+)/g)].map((m) => Number(m[1]));
+          if (items.length === 0 || items.some((item) => item !== tag)) {
+            wrong.push(`turn #${tag}, ${where}: a tool call that is not its own: ${call}`);
+          }
+        }
+        if (calls.length > expected) wrong.push(`turn #${tag}, ${where}: ${calls.length} calls, ${expected} made`);
+        if (calls.length < expected && !warning) {
+          wrong.push(`turn #${tag}, ${where}: ${calls.length} of ${expected} calls and no warning`);
+        }
+      }
+    }
+    assert.deepEqual(wrong, []);
   });
 
   test('AC-5 two items in one agent run: own question and tools, no model calls, a warning', async () => {
