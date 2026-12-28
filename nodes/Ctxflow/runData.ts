@@ -163,6 +163,18 @@ export class RunData {
 		return runs;
 	}
 
+	/** The last run of a node of the main flow that started before the position `order`. */
+	mainRunBefore(order: number): NodeRun | undefined {
+		let last: NodeRun | undefined;
+		for (const node of Object.keys(this.nodes)) {
+			for (const run of this.runs(node)) {
+				if (!run || run.mainOutputs.length === 0 || run.order >= order) continue;
+				if (!last || run.order > last.order) last = run;
+			}
+		}
+		return last;
+	}
+
 	/** The sub-node runs that one node run called, oldest first. Never a node of the main flow. */
 	calledBy(caller: NodeRun): NodeRun[] {
 		this.calls ??= this.indexCalls();

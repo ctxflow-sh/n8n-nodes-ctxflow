@@ -1,6 +1,16 @@
 import type { INodeProperties } from 'n8n-workflow';
 
+const forTurn = { show: { resource: ['turn'] } };
 const forRecordTurn = { show: { resource: ['turn'], operation: ['record'] } };
+const forLinkTurn = { show: { resource: ['turn'], operation: ['link'] } };
+
+const endUserId: INodeProperties = {
+	displayName: 'End User ID',
+	name: 'endUserId',
+	type: 'string',
+	default: '',
+	description: 'ID of the person who asked',
+};
 
 export const properties: INodeProperties[] = [
 	{
@@ -19,6 +29,12 @@ export const properties: INodeProperties[] = [
 		displayOptions: { show: { resource: ['turn'] } },
 		options: [
 			{
+				name: 'Link to Trace',
+				value: 'link',
+				action: 'Link a turn to the n8n trace',
+				description: 'Add the conversation and the user to the trace that n8n exports',
+			},
+			{
 				name: 'Record',
 				value: 'record',
 				action: 'Record a turn',
@@ -32,8 +48,9 @@ export const properties: INodeProperties[] = [
 		name: 'agentNode',
 		type: 'string',
 		default: '={{ $prevNode.name }}',
-		displayOptions: forRecordTurn,
+		displayOptions: forTurn,
 		description: 'Name of the AI Agent node of the turn',
+		hint: 'By default the node before this one. Its name shows here after a run.',
 	},
 	{
 		displayName: 'Question',
@@ -58,7 +75,7 @@ export const properties: INodeProperties[] = [
 		name: 'conversationId',
 		type: 'string',
 		default: '',
-		displayOptions: forRecordTurn,
+		displayOptions: forTurn,
 		description: 'Turns with the same ID are one conversation',
 	},
 	{
@@ -77,13 +94,7 @@ export const properties: INodeProperties[] = [
 				description:
 					'Metadata field of the retrieved documents that holds the ID of the source document',
 			},
-			{
-				displayName: 'End User ID',
-				name: 'endUserId',
-				type: 'string',
-				default: '',
-				description: 'ID of the person who asked',
-			},
+			endUserId,
 			{
 				displayName: 'Send Text',
 				name: 'sendText',
@@ -93,5 +104,14 @@ export const properties: INodeProperties[] = [
 					'Whether to send text. When off, no question, answer, prompts, tool arguments, tool results or error messages leave n8n.',
 			},
 		],
+	},
+	{
+		displayName: 'Options',
+		name: 'options',
+		type: 'collection',
+		placeholder: 'Add option',
+		default: {},
+		displayOptions: forLinkTurn,
+		options: [endUserId],
 	},
 ];
