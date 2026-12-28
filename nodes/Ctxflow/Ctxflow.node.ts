@@ -31,25 +31,34 @@ function isRedacted(context: IExecuteFunctions): boolean {
 	);
 }
 
+const UNCERTAIN_RUN =
+	'ctxflow cannot tell which run of the AI Agent this item comes from: model calls, tools and times are not sent. Put the ctxflow node right after the AI Agent, inside the loop';
+
 /**
- * The agent run that produced the item: the previous node run when the agent is directly before,
- * else the last run of the agent node. `undefined` when the run data cannot tell.
+ * The agent run that the item comes from, or why it cannot be told. An agent run is used only when
+ * it is certain: the item links lead to it, or they are lost and there is only one run of one item
+ * for one item. `undefined` when the run cannot be read.
  */
 function findAgentRun(
 	context: IExecuteFunctions,
 	graph: CallGraph,
 	agentName: string,
 	itemIndex: number,
-): AgentRun | undefined {
-	const source = context.getInputSourceData();
+): AgentRun | string | undefined {
+	const origin = graph.data.origin(context.getInputSourceData(), itemIndex, agentName);
+	if (origin === 'elsewhere') return UNCERTAIN_RUN;
 	const runs = graph.data.runs(agentName);
-	const run =
-		runs[source.previousNode === agentName ? (source.previousNodeRun ?? 0) : runs.length - 1];
+	if (origin === 'lost' && (runs.length !== 1 || context.getInputData().length !== 1)) {
+		return UNCERTAIN_RUN;
+	}
+	// The one item may stand for items of several runs of the agent.
+	if (origin !== 'lost' && origin.joined && runs.length > 1) return UNCERTAIN_RUN;
+	const run = runs[origin === 'lost' ? 0 : origin.run];
 	if (!run) return undefined;
 	// An agent gives one item, on one of its outputs, for each item it received.
 	const itemCount = run.mainOutputs.reduce((count, items) => count + items.length, 0);
-	const index =
-		itemCount > 1 ? graph.data.agentItemIndex(source, itemIndex, run) : /* the only item */ 0;
+	if (origin === 'lost' && itemCount !== 1) return UNCERTAIN_RUN;
+	const index = itemCount > 1 && origin !== 'lost' ? origin.item : /* the only item */ 0;
 	return { graph, run, itemCount, itemIndex: index };
 }
 

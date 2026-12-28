@@ -149,6 +149,12 @@ setting of the workflow applies to the execution.
   to an output that is not the first one, such as the loop output of **Loop Over Items**. There,
   `$('Node').item` gives nothing. Use for example
   `{{ $('Loop Over Items').first(1, $runIndex).json.question }}`.
+- A turn gets model calls and tools only from the run of the AI Agent that its item comes from. The
+  node follows the links that n8n keeps between items, also through the **done** output of
+  **Loop Over Items**. When it cannot tell the run, for example after a node that joins several items
+  into one, the turn is sent without model calls, tools and times, and `warning` says so. Then put
+  the ctxflow node right after the AI Agent, inside the loop. The same applies after a **Code** node
+  that makes one item from several, when the agent ran more than once.
 - With a **Model Selector**, the model calls are sent when the selector is connected to one AI Agent
   that has run once so far in the execution. In a loop, they are sent only for the first iteration.
   When they are not sent, `warning` says so.
