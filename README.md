@@ -4,6 +4,14 @@ An [n8n](https://n8n.io) community node for [ctxflow](https://ctxflow.sh). Put t
 after an AI Agent and see each question and answer in ctxflow as a turn of a conversation, with the
 model calls and their tokens, the tool calls and the retrieved documents.
 
+The node has two operations for a turn:
+
+- **Record** sends the turn itself. n8n needs no other setup.
+- **Link to Trace** is for an n8n that already exports its traces to ctxflow with OpenTelemetry. It
+  adds the conversation and the user to those traces.
+
+Use one of them for an AI Agent, never both: each turn would be in ctxflow twice.
+
 ## Install
 
 In n8n, go to **Settings > Community Nodes > Install** and enter `@ctxflow/n8n-nodes-observer`. See
@@ -21,6 +29,8 @@ Create a **Ctxflow API** credential:
 n8n tests the credential when you save it.
 
 ## Usage
+
+### Record
 
 Connect the node after the AI Agent: resource **Turn**, operation **Record**.
 
@@ -50,6 +60,52 @@ The node passes each item on unchanged and adds `ctxflow`:
 `sent` is `true` only when ctxflow accepted the data. `warning` is added when something is missing or
 could not be sent: for example an empty question, or an expression that gave nothing. If the AI Agent
 did not run in this execution, nothing is sent and there are no ids.
+
+### Link to Trace
+
+n8n can export its own traces with OpenTelemetry. Those turns have no conversation and no user. Use
+**Link to Trace** to add them.
+
+Set up n8n to export its traces to ctxflow, with these environment variables:
+
+```sh
+N8N_OTEL_ENABLED=true
+N8N_OTEL_EXPORTER_OTLP_ENDPOINT=https://app.ctxflow.sh
+N8N_OTEL_EXPORTER_OTLP_HEADERS=Authorization=Bearer <your ingest key>
+```
+
+- The endpoint is the address of your ctxflow server without `/v1/traces`: n8n adds it.
+- Use an ingest key of the same project and environment as the key of the credential.
+- `N8N_OTEL_TRACES_INJECT_OUTBOUND` must stay on (the default). The node learns the trace of the
+  execution from the header that n8n adds to its requests.
+- `N8N_OTEL_TRACES_INCLUDE_NODE_SPANS` must stay on (the default). Without the spans of the nodes,
+  the traces of n8n have no turns to link. The node cannot detect this and still reports `sent: true`.
+- By default n8n exports only production executions. In a manual run nothing is linked, and
+  `warning` says so.
+
+Then connect the node after the AI Agent: resource **Turn**, operation **Link to Trace**.
+
+| Parameter       | Value                                                       |
+| --------------- | ----------------------------------------------------------- |
+| AI Agent Node   | Name of the AI Agent node. The default is the previous node |
+| Conversation ID | Turns with the same ID are one conversation                 |
+| End User ID     | Option. ID of the person who asked                          |
+
+The node passes each item on unchanged and adds `ctxflow`, where `traceId` is the trace of n8n:
+
+```json
+{ "output": "…", "ctxflow": { "traceId": "…", "spanId": "…", "sent": true } }
+```
+
+For each run of the AI Agent the node sends one span to that trace, with the conversation ID, the end
+user ID and the time of the run. It sends no text: this operation does not add the question and the
+answer to the turn. Give at least one of the two IDs.
+
+- If one run of the AI Agent handles several items with different conversations or users, nothing is
+  linked for that run. To link each one, process one item at a time, for example with
+  **Loop Over Items**.
+- When only one conversation is linked in an execution, ctxflow gives it to every turn of that
+  execution, also to the turns of agents that have no ctxflow node. The same applies to the user.
 
 ## Example workflow
 
@@ -114,6 +170,8 @@ To record the turns of agents that fail, set **On Error** of the AI Agent to **C
 
 ## What is sent
 
+This section is about **Record**. [Link to Trace](#link-to-trace) sends only the IDs.
+
 One trace for each item, to `<Server URL>/v1/traces` (OTLP/JSON):
 
 | Part          | Data                                                                                                     |
@@ -134,6 +192,8 @@ false, for example when its expression gives nothing. The node does the same whe
 setting of the workflow applies to the execution.
 
 ## Limits
+
+The limits about model calls, tool calls, documents and text are those of **Record**.
 
 - Tested with n8n 2.50 and 3.7.
 - The node reads the run data of the execution, which n8n does not document. If a version of n8n

@@ -50,7 +50,14 @@ export const properties: INodeProperties[] = [
 		default: '={{ $prevNode.name }}',
 		displayOptions: forTurn,
 		description: 'Name of the AI Agent node of the turn',
-		hint: 'By default the node before this one. Its name shows here after a run.',
+	},
+	{
+		displayName:
+			'By default the AI Agent Node is the node before this one. Its name shows after a run.',
+		name: 'agentNodeNotice',
+		type: 'notice',
+		default: '',
+		displayOptions: forTurn,
 	},
 	{
 		displayName: 'Question',
