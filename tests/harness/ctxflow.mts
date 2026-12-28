@@ -40,6 +40,8 @@ export interface Turn extends TurnSummary {
   conversationKey: string | null;
   startedAt: string | null;
   endedAt: string | null;
+  /** The step of the pipeline run that the turn is, when it comes from a workflow engine. */
+  step: { runRef: string; stepName: string } | null;
   model: string | null;
   cost: {
     totalCalls: number;
@@ -73,6 +75,20 @@ export interface TraceSpan {
   status: string;
   startedAt: string;
   endedAt: string;
+}
+
+export interface Trace {
+  spans: TraceSpan[];
+  links: {
+    turns: { ref: string }[];
+    steps: { runRef: string }[];
+  };
+}
+
+export interface PipelineRun {
+  stepCount: number;
+  traceCount: number;
+  steps: { name: string; spanId: string }[];
 }
 
 /** Everything the suite reads about one turn. */
@@ -124,6 +140,22 @@ export function ctxflowReader(config: CtxflowConfig) {
 
   return {
     findConversation,
+    pipelineRun: (runRef: string) => get<PipelineRun>(`/pipelines/${encodeURIComponent(runRef)}`),
+    /**
+     * Wait for the trace to have the root that n8n exports and these spans. n8n sends its
+     * spans in batches, and the root ends last.
+     */
+    async n8nTrace(traceId: string, spanIds: string[]): Promise<Trace> {
+      return poll(`n8n trace ${traceId}`, async () => {
+        const page = await get<{ items: { traceRef: string }[] }>(`/traces?traceId=${traceId}`);
+        if (!page.items[0]) return undefined;
+        const trace = await get<Trace>(`/traces/${page.items[0].traceRef}`);
+        const complete =
+          trace.spans.some((s) => s.name === 'workflow.execute') &&
+          spanIds.every((id) => trace.spans.some((s) => s.spanId === id));
+        return complete ? trace : undefined;
+      });
+    },
     /** Wait for the conversation to have `count` turns, then read all of them. */
     async turns(key: string, count: number): Promise<{ conversation: Conversation; turns: FullTurn[] }> {
       const conversation = await poll(`${count} turns in conversation ${key}`, async () => {

@@ -16,13 +16,26 @@ async function isFree(port: number): Promise<boolean> {
   });
 }
 
+/**
+ * Hold a port against the other test files, which run at the same time in other processes.
+ * The lock is a socket in the abstract namespace of Linux: it goes away with the process.
+ */
+async function lock(port: number): Promise<boolean> {
+  const socket = createSocket();
+  socket.unref();
+  return new Promise((resolve) => {
+    socket.once('error', () => resolve(false));
+    socket.listen(`\0ctxflow-n8n-test-port-${port}`, () => resolve(true));
+  });
+}
+
 /** Reserve a free port of the range of the suite. */
 export async function freePort(): Promise<number> {
   for (let port = FIRST_PORT; port <= LAST_PORT; port += 1) {
-    if (!taken.has(port) && (await isFree(port))) {
-      taken.add(port);
-      return port;
-    }
+    if (taken.has(port)) continue;
+    // Before the first wait, so that two calls of one process never get the same port.
+    taken.add(port);
+    if ((await lock(port)) && (await isFree(port))) return port;
   }
   throw new Error(`No free port in ${FIRST_PORT}-${LAST_PORT}`);
 }

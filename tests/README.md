@@ -18,4 +18,5 @@ node --test --test-reporter=spec tests/e2e/*.test.mts
 ```
 
 - The project of the environment must have "Store text" on.
-- The suite uses the ports 5720-5739, and one n8n user folder under `TMPDIR` that it removes at the end. Set `TMPDIR` to a folder on disk.
+- The test files run at the same time and share the ports through a socket lock of Linux.
+- The suite uses the ports 5720-5739, and n8n user folders under `TMPDIR` that it removes at the end. Set `TMPDIR` to a folder on disk.
