@@ -1,4 +1,4 @@
-/** Sends traces to ctxflow. A failure is a reason to report, never an error of the workflow. */
+/** The requests to ctxflow. A failure is a reason, which the caller reports or raises. */
 import type { IDataObject, IExecuteFunctions } from 'n8n-workflow';
 
 import { normalizeBaseUrl } from './baseUrl';
@@ -15,6 +15,7 @@ const MAX_SPAN_BYTES = 4_000_000 - 1_000;
 
 interface Failure {
 	reason: string;
+	status?: number;
 	/** ctxflow did not answer, so the other requests are not tried. */
 	unreachable?: boolean;
 }
@@ -27,8 +28,8 @@ function requestFailure(error: unknown): Failure {
 	if (!(status > 0)) {
 		return { reason: `ctxflow could not be reached: ${message}`, unreachable: true };
 	}
-	if (status === 401) return { reason: 'ctxflow refused the Ingest Key (HTTP 401)' };
-	return { reason: `ctxflow answered HTTP ${status}: ${message}` };
+	if (status === 401) return { reason: 'ctxflow refused the Ingest Key (HTTP 401)', status };
+	return { reason: `ctxflow answered HTTP ${status}: ${message}`, status };
 }
 
 /** ctxflow accepted the spans only with a 2xx answer that is an OTLP/JSON object. */
@@ -106,8 +107,29 @@ export class Server {
 		}
 	}
 
-	private reason(failure: Failure): string {
-		return this.apiKey === '' ? failure.reason : failure.reason.split(this.apiKey).join('***');
+	/** A text from outside, without the key. */
+	mask(text: string): string {
+		return this.apiKey === '' ? text : text.split(this.apiKey).join('***');
+	}
+
+	/** A request whose answer is a JSON object, or why there is none. */
+	async json(
+		method: 'GET' | 'POST',
+		path: string,
+		body?: IDataObject,
+	): Promise<{ body: Record<string, unknown> } | { failure: string; status?: number }> {
+		const result = await this.request(path, { method, headers: {}, body });
+		if ('failure' in result) {
+			const { reason, status } = result.failure;
+			return { failure: this.mask(reason), status };
+		}
+		const answer = asRecord(result.response);
+		const status = asNumber(answer.statusCode) ?? 0;
+		if (status !== 200) return { failure: `ctxflow answered HTTP ${status}`, status };
+		if (!isRecord(answer.body)) {
+			return { failure: 'The answer is not from ctxflow: check the Server URL' };
+		}
+		return { body: answer.body };
 	}
 
 	/**
@@ -116,7 +138,7 @@ export class Server {
 	 */
 	async whoAmI(headers: IDataObject): Promise<string | undefined> {
 		const result = await this.request('/v1/whoami', { method: 'GET', headers });
-		return 'failure' in result ? this.reason(result.failure) : undefined;
+		return 'failure' in result ? this.mask(result.failure.reason) : undefined;
 	}
 
 	/**
@@ -137,7 +159,7 @@ export class Server {
 			});
 			const failure = 'failure' in result ? result.failure : answerFailure(result.response);
 			if (!failure) continue;
-			for (const index of group) failures[index] = this.reason(failure);
+			for (const index of group) failures[index] = this.mask(failure.reason);
 		}
 		return failures;
 	}

@@ -18,6 +18,18 @@ import { buildTurn, type Turn } from './turn';
 import { asString } from './values';
 import { readWorkflowRun, STEPS_UNREADABLE, type WorkflowRun } from './workflow';
 
+/** The managed prompt of the options Prompt Name and Prompt Version. */
+function readPrompt(parameters: Parameters): { name: string; version?: number } | undefined {
+	const name = parameters.optionalText('options.promptName', 'Prompt Name');
+	if (name === '') return undefined;
+	const text = parameters.read('options.promptVersion');
+	const version = typeof text === 'string' && /^[1-9]\d*$/.test(text) ? Number(text) : undefined;
+	if (version === undefined && text !== '') {
+		parameters.warnings.push('Prompt Version is not a positive whole number: it is not sent');
+	}
+	return { name, version };
+}
+
 /** Whether the redaction policy of the workflow applies to this execution. */
 function isRedacted(context: IExecuteFunctions): boolean {
 	const policy = context.getWorkflowSettings().redactionPolicy;
@@ -77,6 +89,7 @@ function recordTurn(
 			toolTypes: new Map(tools.map((tool) => [tool.name, tool.type])),
 			item: item.json,
 			workflowRun,
+			prompt: readPrompt(parameters),
 		},
 		() => graph && findAgentRun(context, graph, agentName, itemIndex),
 		notAnAgent(context, agentName),

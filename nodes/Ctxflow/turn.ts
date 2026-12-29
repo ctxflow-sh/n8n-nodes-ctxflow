@@ -19,6 +19,8 @@ export interface TurnOptions {
 	execution: Record<string, string | undefined>;
 	/** Node type of each tool connected to the agent, sub-agents included. */
 	toolTypes: Map<string, string>;
+	/** The managed prompt that the agent used. */
+	prompt?: { name: string; version?: number };
 	/** The input item of the node; used when there is no run data. */
 	item: Record<string, unknown>;
 	/** Where the turn goes in the run of the workflow; without it, the turn has its own trace. */
@@ -109,6 +111,8 @@ class TurnBuilder {
 	readonly warnings = new Set<string>();
 	readonly traceId: string;
 	private readonly visited = new Set<NodeRun>();
+	/** The span of the turn: the model calls directly in it are the agent's own. */
+	private turnSpanId?: string;
 
 	constructor(private readonly options: TurnOptions) {
 		this.traceId = options.workflowRun?.traceId ?? newTraceId();
@@ -162,8 +166,15 @@ class TurnBuilder {
 			'output.value': error ? undefined : this.text(options.answer),
 			...options.execution,
 		});
+		Object.assign(span.attributes, this.promptMarks());
 		span.error = this.status(error);
+		this.turnSpanId = span.spanId;
 		return span;
+	}
+
+	private promptMarks(): Span['attributes'] {
+		const { prompt } = this.options;
+		return { 'ctxflow.prompt.name': prompt?.name, 'ctxflow.prompt.version': prompt?.version };
 	}
 
 	private modelSpan(run: NodeRun, parentSpanId: string): void {
@@ -184,6 +195,7 @@ class TurnBuilder {
 			name: model === undefined ? 'chat' : `chat ${model}`,
 			...rangeOf(run),
 			attributes: {
+				...(parentSpanId === this.turnSpanId && this.promptMarks()),
 				'ctxflow.llm.operation': 'chat',
 				'ctxflow.llm.model': model,
 				'ctxflow.llm.provider': asString(tracing['gen_ai.provider.name']),
