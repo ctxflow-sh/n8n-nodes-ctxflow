@@ -211,6 +211,79 @@ export function ingestWorkflow(bindings: Bindings, path: string, store: string):
   return graph.build(path);
 }
 
+function set(name: string, field: string, value: string): WorkflowNode {
+  return node(name, 'n8n-nodes-base.set', 3.4, {
+    assignments: { assignments: [{ id: field, name: field, value, type: 'string' }] },
+    includeOtherFields: true,
+    options: {},
+  });
+}
+
+/**
+ * No agent. `Split` feeds an IF, whose "false" branch `Standard` gets nothing when every item
+ * is `vip`, and `Audit`. `Merge` joins `Vip` and `Audit`, and `ctxflow` ends the workflow.
+ */
+export function branchWorkflow(path: string, ctxflow: WorkflowNode): Record<string, unknown> {
+  const graph = new Graph();
+  graph.add(
+    webhook(path),
+    splitOut('body.items'),
+    node('Check', 'n8n-nodes-base.if', 2.2, {
+      conditions: {
+        options: { caseSensitive: true, leftValue: '', typeValidation: 'loose', version: 2 },
+        conditions: [
+          {
+            id: 'vip',
+            leftValue: '={{ $json.vip }}',
+            rightValue: '',
+            operator: { type: 'boolean', operation: 'true', singleValue: true },
+          },
+        ],
+        combinator: 'and',
+      },
+      looseTypeValidation: true,
+      options: {},
+    }),
+    set('Vip', 'note', 'SENTINEL-VIP'),
+    set('Standard', 'note', 'SENTINEL-STANDARD'),
+    set('Audit', 'audit', 'SENTINEL-AUDIT'),
+    node('Merge', 'n8n-nodes-base.merge', 3.2, { mode: 'append' }),
+    ctxflow,
+  );
+  graph.link('Webhook', 'Split');
+  graph.link('Split', 'Check');
+  graph.link('Split', 'Audit');
+  graph.link('Check', 'Vip', 'main', 0);
+  graph.link('Check', 'Standard', 'main', 1);
+  graph.link('Vip', 'Merge', 'main', 0, 0);
+  graph.link('Audit', 'Merge', 'main', 0, 1);
+  graph.link('Merge', 'ctxflow');
+  return graph.build(path);
+}
+
+/** `Fails` throws and goes on; it is the only node whose run has an error. */
+export function failingWorkflow(path: string, ctxflow: WorkflowNode): Record<string, unknown> {
+  const graph = new Graph();
+  graph.add(
+    webhook(path),
+    set('Before', 'note', 'SENTINEL-BEFORE'),
+    node(
+      'Fails',
+      'n8n-nodes-base.stopAndError',
+      1,
+      { errorMessage: 'SENTINEL-FAILURE' },
+      { onError: 'continueRegularOutput' },
+    ),
+    node('After', 'n8n-nodes-base.noOp', 1, {}),
+    ctxflow,
+  );
+  graph.link('Webhook', 'Before');
+  graph.link('Before', 'Fails');
+  graph.link('Fails', 'After');
+  graph.link('After', 'ctxflow');
+  return graph.build(path);
+}
+
 export interface AgentShape {
   /** One item from the webhook, several items in one agent run, or a loop of one item each. */
   items?: 'one' | 'many' | 'loop';

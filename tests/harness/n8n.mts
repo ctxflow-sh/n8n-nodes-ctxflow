@@ -19,8 +19,8 @@ export interface Reference {
 
 export interface N8n {
   createCredential(name: string, type: string, data: Record<string, unknown>): Promise<Reference>;
-  /** Create and activate a workflow. */
-  createWorkflow(workflow: Record<string, unknown>): Promise<void>;
+  /** Create and activate a workflow. Gives its id. */
+  createWorkflow(workflow: Record<string, unknown>): Promise<string>;
   /** Call a production webhook and return the items of the last node. */
   webhook(path: string, body: unknown): Promise<Record<string, unknown>[]>;
   stop(): Promise<void>;
@@ -149,6 +149,7 @@ export async function startN8n(options: N8nOptions): Promise<N8n> {
     async createWorkflow(workflow) {
       const created = await rest<{ id: string; versionId: string }>('/workflows', workflow);
       await rest(`/workflows/${created.id}/activate`, { versionId: created.versionId });
+      return created.id;
     },
     async webhook(path, body) {
       // n8n registers a webhook shortly after the activation. A 404 means that nothing ran.
