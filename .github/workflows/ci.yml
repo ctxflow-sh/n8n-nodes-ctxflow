@@ -1,6 +1,8 @@
 name: CI
 
 on:
+  # publish.yml runs these jobs before it publishes a tag.
+  workflow_call:
   pull_request:
   push:
     branches:
