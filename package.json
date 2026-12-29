@@ -1,15 +1,19 @@
 {
 	"name": "@ctxflow/n8n-nodes-observer",
 	"version": "0.0.0",
-	"description": "n8n node for ctxflow: record what an AI Agent did (question, answer, model calls, tools and retrieved documents) and the steps of a workflow run, add the conversation and the user to the traces that n8n exports, send scores and get managed prompts",
+	"description": "n8n community node for ctxflow: see the questions, answers, model calls, tools and documents of your AI agents, and each step of your workflows",
 	"license": "MIT",
 	"homepage": "https://ctxflow.sh",
 	"keywords": [
 		"n8n-community-node-package",
+		"n8n",
+		"n8n-nodes",
 		"ctxflow",
-		"llm-observability",
 		"ai-agents",
-		"observability"
+		"llm-observability",
+		"observability",
+		"opentelemetry",
+		"rag"
 	],
 	"author": {
 		"name": "ctxflow",
@@ -18,6 +22,9 @@
 	"repository": {
 		"type": "git",
 		"url": "git+https://github.com/ctxflow-sh/n8n-nodes-ctxflow.git"
+	},
+	"bugs": {
+		"url": "https://github.com/ctxflow-sh/n8n-nodes-ctxflow/issues"
 	},
 	"scripts": {
 		"build": "n8n-node build",

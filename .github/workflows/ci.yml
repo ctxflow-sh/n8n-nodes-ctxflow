@@ -18,7 +18,7 @@ concurrency:
 
 jobs:
   check:
-    runs-on: ${{ vars.CI_RUNNER || 'ubuntu-latest' }}
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
@@ -33,10 +33,10 @@ jobs:
       - run: npx tsc -p scripts
 
   e2e:
-    runs-on: ${{ vars.CI_RUNNER || 'ubuntu-latest' }}
+    runs-on: ubuntu-latest
     timeout-minutes: 15
     env:
-      CTXFLOW_IMAGE_TAG: staging
+      CTXFLOW_IMAGE_TAG: '0.8.0'
       # On disk, at a fixed path for the cache, and reachable by the account that runs PostgreSQL.
       E2E_DIR: /var/tmp/ctxflow-e2e
     steps:
@@ -60,9 +60,7 @@ jobs:
             as_root /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y
           fi
           as_root apt-get install -y postgresql-17
-      # A self-hosted runner keeps the folder between runs.
       - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
-        if: runner.environment == 'github-hosted'
         with:
           path: ${{ env.E2E_DIR }}/n8n
           key: n8n-${{ runner.os }}-${{ runner.arch }}-node24-${{ hashFiles('scripts/n8n/package-lock.json') }}
