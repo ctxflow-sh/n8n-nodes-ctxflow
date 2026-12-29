@@ -1,18 +1,20 @@
 # @ctxflow/n8n-nodes-observer
 
-An [n8n](https://n8n.io) community node for [ctxflow](https://ctxflow.sh). Put the **ctxflow** node
-after an AI Agent and see each question and answer in ctxflow as a turn of a conversation, with the
-model calls and their tokens, the tool calls and the retrieved documents. Put it at the end of a
-workflow and see each execution as a pipeline run, with one step for each node that ran. It also
-sends scores of the answers to ctxflow, and gets the prompts that you manage there.
+An [n8n](https://n8n.io) community node for [ctxflow](https://ctxflow.sh): see in ctxflow what your
+AI agents and workflows do, send scores of their answers and use the prompts that you manage there.
 
-The node has two operations for a turn:
+The **ctxflow** node has five operations:
 
-- **Record** sends the turn itself. n8n needs no other setup.
-- **Link to Trace** is for an n8n that already exports its traces to ctxflow with OpenTelemetry. It
-  adds the conversation and the user to those traces.
+| Resource and operation                       | Use it to                                                                                                                | Where to put it            |
+| -------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------ | -------------------------- |
+| [Turn > Record](#turn--record)               | See each question and answer of an AI Agent, with its model calls, tokens, tools and documents. n8n needs no other setup | After the AI Agent         |
+| [Turn > Link to Trace](#turn--link-to-trace) | Add the conversation and the user to the traces that n8n already exports to ctxflow with OpenTelemetry                   | After the AI Agent         |
+| [Workflow > Record](#workflow--record)       | See each execution of a workflow as a pipeline run, with one step for each node                                          | At the end of the workflow |
+| [Score > Create](#score--create)             | Send a score of an answer, such as the vote of a user                                                                    | Where you have the score   |
+| [Prompt > Get](#prompt--get)                 | Change a prompt in ctxflow and not in the workflow                                                                       | Before the AI Agent        |
 
-Use one of them for an AI Agent, never both: each turn would be in ctxflow twice.
+For one AI Agent, use **Turn > Record** or **Turn > Link to Trace**, never both: each turn would be
+in ctxflow twice.
 
 ## Install
 
@@ -30,24 +32,22 @@ Create a **Ctxflow API** credential:
 
 n8n tests the credential when you save it.
 
-## Usage
-
-### Record
+## Turn > Record
 
 Connect the node after the AI Agent: resource **Turn**, operation **Record**.
 
-| Parameter              | Value                                                                            |
-| ---------------------- | -------------------------------------------------------------------------------- |
-| AI Agent Node          | Name of the AI Agent node. The default is the previous node                      |
-| Question               | Text of the user                                                                 |
-| Answer                 | Text of the agent. The default is `{{ $json.output }}`                           |
-| Conversation ID        | Turns with the same ID are one conversation                                      |
-| End User ID            | Option. ID of the person who asked                                               |
-| Document ID Field      | Option. Metadata field of the retrieved documents with the ID of the source      |
-| Include Workflow Steps | Option, off by default. See [Workflow steps](#workflow-steps)                    |
-| Prompt Name            | Option. Name of the ctxflow prompt that the AI Agent used. See [Prompt](#prompt) |
-| Prompt Version         | Option. Version of that prompt                                                   |
-| Send Text              | Option, on by default. When off, no text of the questions and answers leaves n8n |
+| Parameter              | Value                                                                                       |
+| ---------------------- | ------------------------------------------------------------------------------------------- |
+| AI Agent Node          | Name of the AI Agent node. The default is the previous node                                 |
+| Question               | Text of the user                                                                            |
+| Answer                 | Text of the agent. The default is `{{ $json.output }}`                                      |
+| Conversation ID        | Turns with the same ID are one conversation                                                 |
+| End User ID            | Option. ID of the person who asked                                                          |
+| Document ID Field      | Option. Metadata field of the retrieved documents with the ID of the source                 |
+| Include Workflow Steps | Option, off by default. See [Workflow > Record](#workflow--record)                          |
+| Prompt Name            | Option. Name of the ctxflow prompt that the AI Agent used. See [Prompt > Get](#prompt--get) |
+| Prompt Version         | Option. Version of that prompt                                                              |
+| Send Text              | Option, on by default. When off, no text of the questions and answers leaves n8n            |
 
 Usual expressions for **Question** and **Conversation ID**:
 
@@ -66,7 +66,67 @@ The node passes each item on unchanged and adds `ctxflow`:
 could not be sent: for example an empty question, or an expression that gave nothing. If the AI Agent
 did not run in this execution, nothing is sent and there are no ids.
 
-### Link to Trace
+**Example: a chat agent.** `Chat Trigger > AI Agent > ctxflow`. Copy this JSON, paste it on an empty
+n8n canvas and add your model and ctxflow credentials.
+
+```json
+{
+	"nodes": [
+		{
+			"name": "When chat message received",
+			"type": "@n8n/n8n-nodes-langchain.chatTrigger",
+			"typeVersion": 1.1,
+			"position": [0, 0],
+			"parameters": {}
+		},
+		{
+			"name": "AI Agent",
+			"type": "@n8n/n8n-nodes-langchain.agent",
+			"typeVersion": 3,
+			"position": [240, 0],
+			"parameters": {}
+		},
+		{
+			"name": "OpenAI Chat Model",
+			"type": "@n8n/n8n-nodes-langchain.lmChatOpenAi",
+			"typeVersion": 1.3,
+			"position": [160, 220],
+			"parameters": {}
+		},
+		{
+			"name": "Calculator",
+			"type": "@n8n/n8n-nodes-langchain.toolCalculator",
+			"typeVersion": 1,
+			"position": [360, 220],
+			"parameters": {}
+		},
+		{
+			"name": "ctxflow",
+			"type": "@ctxflow/n8n-nodes-observer.ctxflow",
+			"typeVersion": 1,
+			"position": [600, 0],
+			"parameters": {
+				"question": "={{ $('When chat message received').item.json.chatInput }}",
+				"conversationId": "={{ $('When chat message received').item.json.sessionId }}"
+			}
+		}
+	],
+	"connections": {
+		"When chat message received": {
+			"main": [[{ "node": "AI Agent", "type": "main", "index": 0 }]]
+		},
+		"AI Agent": { "main": [[{ "node": "ctxflow", "type": "main", "index": 0 }]] },
+		"OpenAI Chat Model": {
+			"ai_languageModel": [[{ "node": "AI Agent", "type": "ai_languageModel", "index": 0 }]]
+		},
+		"Calculator": { "ai_tool": [[{ "node": "AI Agent", "type": "ai_tool", "index": 0 }]] }
+	}
+}
+```
+
+To record the turns of agents that fail, set **On Error** of the AI Agent to **Continue**.
+
+## Turn > Link to Trace
 
 n8n can export its own traces with OpenTelemetry. Those turns have no conversation and no user. Use
 **Link to Trace** to add them.
@@ -106,18 +166,11 @@ For each run of the AI Agent the node sends one span to that trace, with the con
 user ID and the time of the run. It sends no text: this operation does not add the question and the
 answer to the turn. Give at least one of the two IDs.
 
-- The node links a turn only when it is certain which run of the AI Agent the item comes from. The
-  rule is the one of **Record** (see [Limits](#limits)). When it is not certain, nothing is linked
-  for that item: it has `sent: false` and `warning` says why.
-- When one run of the AI Agent handles several items, the run is linked only if the ctxflow node
-  sees all of them and they have the same conversation and the same user. After a node that drops
-  some of them, such as a **Filter**, nothing is linked. To link each one, process one item at a
-  time, for example with **Loop Over Items**.
-- When only one user is linked in an execution, ctxflow gives that user to every turn of the
-  execution, also to turns that have no link: those of agents without a ctxflow node, and of items
-  that do not reach it or cannot be linked. Do not link only some customers of one execution.
+**Example.** `Chat Trigger > AI Agent > ctxflow`, with **Turn > Link to Trace** and **Conversation
+ID** `{{ $('When chat message received').item.json.sessionId }}`: the turn that n8n exports is in
+the conversation of that chat.
 
-### Workflow steps
+## Workflow > Record
 
 To see one execution of a workflow in ctxflow as a pipeline run:
 
@@ -143,15 +196,7 @@ Record**, gives a run with four steps: the branch that did not run is not in it.
 In a loop, each execution of the node sends the steps that are new since the last one that ctxflow
 accepted. The run is complete after the last execution of the node.
 
-With **Include Workflow Steps**, all the turns of an execution are in one trace. When only one user ID
-is in it, ctxflow shows that user on every turn of the execution. If one execution handles several
-customers, set **End User ID** for all of them or for none. Each turn of the execution also shows
-the scores of the others: leave the option off if you score the turns of several customers.
-
-The names of the workflow and its nodes are sent also when the workflow redacts its execution data. A
-disabled node counts as a step, because n8n records it.
-
-### Score
+## Score > Create
 
 Send a score of an answer to ctxflow: resource **Score**, operation **Create**. Each item gives one
 score.
@@ -208,17 +253,17 @@ answer, and posts them with the vote to a webhook: `{ "traceId": "…", "spanId"
 }
 ```
 
-### Prompt
+## Prompt > Get
 
 Use a prompt that you manage in ctxflow: resource **Prompt**, operation **Get**. It gives the text of
 a live version, so that you change the prompt in ctxflow and not in the workflow.
 
-| Parameter       | Value                                                                              |
-| --------------- | ---------------------------------------------------------------------------------- |
-| Prompt Name     | Name of the prompt in ctxflow                                                      |
-| Conversation ID | The same ID always gets the same version. Empty: a random version for each item    |
-| Variables       | Values for the `{{name}}` variables of the text. A variable without value is error |
-| Fallback Text   | Option. Text to use when ctxflow does not answer or has no such prompt             |
+| Parameter       | Value                                                                                 |
+| --------------- | ------------------------------------------------------------------------------------- |
+| Prompt Name     | Name of the prompt in ctxflow                                                         |
+| Conversation ID | The same ID always gets the same version. Empty: a random version for each item       |
+| Variables       | Values for the `{{name}}` variables of the text. A variable with no value is an error |
+| Fallback Text   | Option. Text to use when ctxflow does not answer or has no such prompt                |
 
 The item goes on unchanged, and its `ctxflow` gets `prompt`:
 
@@ -300,79 +345,18 @@ each model call used. Create a prompt named `support` in ctxflow and publish it 
 }
 ```
 
-## Example workflow
-
-Copy this JSON and paste it on an empty n8n canvas. Then add your model and ctxflow credentials.
-
-```json
-{
-	"nodes": [
-		{
-			"name": "When chat message received",
-			"type": "@n8n/n8n-nodes-langchain.chatTrigger",
-			"typeVersion": 1.1,
-			"position": [0, 0],
-			"parameters": {}
-		},
-		{
-			"name": "AI Agent",
-			"type": "@n8n/n8n-nodes-langchain.agent",
-			"typeVersion": 3,
-			"position": [240, 0],
-			"parameters": {}
-		},
-		{
-			"name": "OpenAI Chat Model",
-			"type": "@n8n/n8n-nodes-langchain.lmChatOpenAi",
-			"typeVersion": 1.3,
-			"position": [160, 220],
-			"parameters": {}
-		},
-		{
-			"name": "Calculator",
-			"type": "@n8n/n8n-nodes-langchain.toolCalculator",
-			"typeVersion": 1,
-			"position": [360, 220],
-			"parameters": {}
-		},
-		{
-			"name": "ctxflow",
-			"type": "@ctxflow/n8n-nodes-observer.ctxflow",
-			"typeVersion": 1,
-			"position": [600, 0],
-			"parameters": {
-				"question": "={{ $('When chat message received').item.json.chatInput }}",
-				"conversationId": "={{ $('When chat message received').item.json.sessionId }}"
-			}
-		}
-	],
-	"connections": {
-		"When chat message received": {
-			"main": [[{ "node": "AI Agent", "type": "main", "index": 0 }]]
-		},
-		"AI Agent": { "main": [[{ "node": "ctxflow", "type": "main", "index": 0 }]] },
-		"OpenAI Chat Model": {
-			"ai_languageModel": [[{ "node": "AI Agent", "type": "ai_languageModel", "index": 0 }]]
-		},
-		"Calculator": { "ai_tool": [[{ "node": "AI Agent", "type": "ai_tool", "index": 0 }]] }
-	}
-}
-```
-
-To record the turns of agents that fail, set **On Error** of the AI Agent to **Continue**.
-
 ## What is sent
 
-This section is about **Turn > Record** and the workflow steps. [Link to Trace](#link-to-trace)
-sends only the IDs. **Score > Create** sends the fields of the score. **Prompt > Get** sends only the
+**Turn > Link to Trace** sends only the IDs. **Score > Create** sends the fields of the score. **Prompt > Get** sends only the
 name of the prompt: the Conversation ID and the variables stay in n8n.
 
-For the workflow steps: the workflow ID and name, the execution ID and, for each step, the node name,
+For the workflow steps (**Workflow > Record**, and **Include Workflow Steps**): the workflow ID and name, the execution ID and, for each step, the node name,
 start and end time, whether it failed, the type of the error and the steps it got data from. Never
 the data of the items, the parameters of the nodes or the error messages, whatever **Send Text**
 says.
 
-One trace for each item (with the workflow steps, one trace for each execution), to `<Server URL>/v1/traces` (OTLP/JSON):
+**Turn > Record** sends one trace for each item (with the workflow steps, one trace for each
+execution) to `<Server URL>/v1/traces` (OTLP/JSON):
 
 | Part          | Data                                                                                                     |
 | ------------- | -------------------------------------------------------------------------------------------------------- |
@@ -392,27 +376,31 @@ are still sent. Texts are also not sent when the value of **Send Text** is not e
 false, for example when its expression gives nothing. The node does the same when the redaction
 setting of the workflow applies to the execution.
 
+The names of the workflow and its nodes are sent also when the workflow redacts its execution data. A
+disabled node counts as a step, because n8n records it.
+
+## Tested versions
+
+n8n 2.50 and 3.7, with the AI Agent node in versions 2.2 and 3.
+
 ## Limits
 
-The limits about model calls, tool calls, documents and text are those of **Turn > Record**.
+### All operations
 
-- Tested with n8n 2.50 and 3.7.
-- Workflow steps: nodes that run after the ctxflow node are not seen, and a workflow that stops on an
-  error before the node sends nothing. Put the node at the end.
-- Workflow steps: do not use them together with the OpenTelemetry export of n8n for the same
-  workflow, or each step is in ctxflow twice.
-- Workflow steps: with several ctxflow nodes in one execution, each one sends the whole run so far.
-  ctxflow keeps one copy of each step.
-- Workflow steps: ctxflow shows the first 2000 steps of a run.
+- One execution of the node waits at most 10 seconds in total for ctxflow. It does not retry and does
+  not follow redirects.
+- **Turn** and **Workflow** do not stop the workflow because ctxflow does not answer or refuses the
+  data: they report `sent: false` with the reason. A wrong setting, such as an **AI Agent Node** that
+  does not exist, does stop it. With **On Error** = **Continue (using error output)**, their items
+  still leave through the normal output.
 - **Score > Create** and **Prompt > Get** fail when they cannot do their work. With **On Error** set
   to continue, n8n gives the item with `error`.
-- Score: a misspelled **Score Field** makes a new field in your project.
-- Score: items go to ctxflow in groups of 100. ctxflow refuses the same field twice for the same
-  trace and span in one group.
-- Prompt: the node downloads a prompt once in each execution and keeps no copy between executions.
-  The fallback text is also used when the Ingest Key is wrong.
-- Prompt: ctxflow shows the prompt of a turn from its model calls. A turn without model calls shows
-  none, and the calls of a sub-agent are not marked.
+
+### Turn > Record
+
+Where a limit is about which run of the AI Agent an item comes from, it also holds for **Turn > Link
+to Trace**.
+
 - The node reads the run data of the execution, which n8n does not document. If a version of n8n
   changes it, the turn is still sent with question, answer, conversation and user, and `warning` says
   what is missing.
@@ -444,8 +432,6 @@ The limits about model calls, tool calls, documents and text are those of **Turn
 - With a **Model Selector**, the model calls are sent when the selector is connected to one AI Agent
   that has run once so far in the execution. In a loop, they are sent only for the first iteration.
   When they are not sent, `warning` says so.
-- With On Error = **Continue (using error output)**, the item leaves the ctxflow node through its
-  normal output.
 - With AI Agent versions before 3, n8n does not always say which run of the agent called a tool. The
   node tells it from the times of the runs, and leaves the call out with a `warning` when two runs of
   the agent overlap.
@@ -455,9 +441,46 @@ The limits about model calls, tool calls, documents and text are those of **Turn
 - Documents are recognized only for vector store nodes used directly as a tool of the agent, with
   their metadata included.
 - What happens inside another workflow that a tool calls is not sent.
-- **Turn** and **Workflow** never stop the workflow because ctxflow does not answer or refuses the
-  data. With any operation, one execution of the node waits at most 10 seconds in total, does not retry, does not follow
-  redirects. **Turn** and **Workflow** then report `sent: false` with the reason.
+
+### Turn > Link to Trace
+
+- The node links a turn only when it is certain which run of the AI Agent the item comes from. The
+  rule is the one of **Turn > Record** (see above). When it is not certain, nothing is linked
+  for that item: it has `sent: false` and `warning` says why.
+- When one run of the AI Agent handles several items, the run is linked only if the ctxflow node
+  sees all of them and they have the same conversation and the same user. After a node that drops
+  some of them, such as a **Filter**, nothing is linked. To link each one, process one item at a
+  time, for example with **Loop Over Items**.
+- When only one user is linked in an execution, ctxflow gives that user to every turn of the
+  execution, also to turns that have no link: those of agents without a ctxflow node, and of items
+  that do not reach it or cannot be linked. Do not link only some customers of one execution.
+
+### Workflow steps
+
+- Nodes that run after the ctxflow node are not seen, and a workflow that stops on an
+  error before the node sends nothing. Put the node at the end.
+- Do not use the workflow steps together with the OpenTelemetry export of n8n for the same
+  workflow, or each step is in ctxflow twice.
+- With several ctxflow nodes in one execution, each one sends the whole run so far.
+  ctxflow keeps one copy of each step.
+- ctxflow shows the first 2000 steps of a run.
+- With **Include Workflow Steps**, all the turns of an execution are in one trace. When only one user ID
+  is in it, ctxflow shows that user on every turn of the execution. If one execution handles several
+  customers, set **End User ID** for all of them or for none. Each turn of the execution also shows
+  the scores of the others: leave the option off if you score the turns of several customers.
+
+### Score > Create
+
+- A misspelled **Score Field** makes a new field in your project.
+- Items go to ctxflow in groups of 100. ctxflow refuses the same field twice for the same
+  trace and span in one group.
+
+### Prompt > Get
+
+- The node downloads a prompt once in each execution and keeps no copy between executions.
+  The fallback text is also used when the Ingest Key is wrong.
+- ctxflow shows the prompt of a turn from its model calls. A turn without model calls shows
+  none, and the calls of a sub-agent are not marked.
 
 ## License
 
