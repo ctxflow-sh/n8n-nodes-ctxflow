@@ -1,0 +1,71 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches:
+      - staging
+      - main
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    runs-on: ${{ vars.CI_RUNNER || 'ubuntu-latest' }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 'lts/*'
+          cache: npm
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npx tsc -p tests
+      - run: npm run lint
+      - run: npm run build
+      - run: npx tsc -p scripts
+
+  e2e:
+    runs-on: ${{ vars.CI_RUNNER || 'ubuntu-latest' }}
+    timeout-minutes: 15
+    env:
+      CTXFLOW_IMAGE_TAG: staging
+      # On disk, at a fixed path for the cache, and reachable by the account that runs PostgreSQL.
+      E2E_DIR: /var/tmp/ctxflow-e2e
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: npm run build
+      - name: Install PostgreSQL 17
+        run: |
+          [ -x /usr/lib/postgresql/17/bin/postgres ] && exit 0
+          as_root() { if [ "$(id -u)" = 0 ]; then "$@"; else sudo "$@"; fi; }
+          export DEBIAN_FRONTEND=noninteractive
+          as_root apt-get update
+          as_root apt-get install -y postgresql-common
+          # No default cluster: it would take a port of the machine.
+          echo 'create_main_cluster = false' | as_root tee -a /etc/postgresql-common/createcluster.conf
+          if ! apt-cache show postgresql-17 > /dev/null 2>&1; then
+            as_root /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y
+          fi
+          as_root apt-get install -y postgresql-17
+      # A self-hosted runner keeps the folder between runs.
+      - uses: actions/cache@v4
+        if: runner.environment == 'github-hosted'
+        with:
+          path: ${{ env.E2E_DIR }}/n8n
+          key: n8n-${{ runner.os }}-${{ runner.arch }}-node24-${{ hashFiles('scripts/n8n/package-lock.json') }}
+      # exec: a cancelled run signals the script itself.
+      - run: exec node scripts/e2e.mts "$E2E_DIR"
+      - name: Stop what a killed run left behind
+        if: always()
+        run: node scripts/e2e.mts --clean "$E2E_DIR"
