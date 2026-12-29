@@ -53,10 +53,10 @@ class Graph {
     this.nodes.push(...nodes);
   }
 
-  link(from: string, to: string, type = 'main', output = 0): void {
+  link(from: string, to: string, type = 'main', output = 0, input = 0): void {
     const outputs = ((this.connections[from] ??= {})[type] ??= []);
     while (outputs.length <= output) outputs.push([]);
-    outputs[output]?.push({ node: to, type, index: 0 });
+    outputs[output]?.push({ node: to, type, index: input });
   }
 
   build(name: string): Record<string, unknown> {
@@ -102,6 +102,56 @@ function sortDescending(field: string): WorkflowNode {
     sortFieldsUi: { sortField: [{ fieldName: field, order: 'descending' }] },
     options: {},
   });
+}
+
+/** New objects without `pairedItem`: the answers of the input with the texts of `Split`. */
+function newObjects(which: 'last' | 'rotate'): WorkflowNode {
+  const pick = which === 'last' ? 'rows.splice(0, rows.length - 1);' : 'rows.push(rows.shift());';
+  return node('Code', 'n8n-nodes-base.code', 2, {
+    jsCode: `const asked = $('Split').all();
+const rows = $input.all().map((item, i) => ({
+  json: { q: asked[i].json.q, conversationId: asked[i].json.conversationId, output: item.json.output },
+}));
+${pick}
+return rows;`,
+  });
+}
+
+/** True for the items with \`skip\`. */
+function ifSkip(): WorkflowNode {
+  return node('If', 'n8n-nodes-base.if', 2.2, {
+    conditions: {
+      options: { caseSensitive: true, leftValue: '', typeValidation: 'loose', version: 2 },
+      conditions: [
+        {
+          id: 'skip',
+          leftValue: '={{ $json.skip }}',
+          rightValue: '',
+          operator: { type: 'boolean', operation: 'true', singleValue: true },
+        },
+      ],
+      combinator: 'and',
+    },
+    looseTypeValidation: true,
+    options: {},
+  });
+}
+
+/** The answer of an item that skips the agent, merged by position with the item itself. */
+function replyAndMerge(): WorkflowNode[] {
+  return [
+    node('Reply', 'n8n-nodes-base.set', 3.4, {
+      assignments: {
+        assignments: [{ id: 'output', name: 'output', value: '={{ $json.reply }}', type: 'string' }],
+      },
+      options: {},
+    }),
+    node('Merge', 'n8n-nodes-base.merge', 3.2, {
+      mode: 'combine',
+      combineBy: 'combineByPosition',
+      options: {},
+    }),
+  ];
 }
 
 function model(bindings: Bindings, name: string, id: string): WorkflowNode {
@@ -166,6 +216,14 @@ export interface AgentShape {
   items?: 'one' | 'many' | 'loop';
   /** Loop only: ctxflow on the "done" output, with the items of all the iterations. */
   onDone?: boolean;
+  /**
+   * A Code node that returns new objects `{ q, conversationId, output }` before ctxflow, after
+   * the agent run of several items or after "done": only the last one, or all of them with the
+   * first moved to the end.
+   */
+  code?: 'last' | 'rotate';
+  /** Loop only: an item with `skip` does not go to the agent; a Merge makes its `{ output: reply }`. */
+  skip?: boolean;
   /** Version of the AI Agent node; left out: 3. */
   agentVersion?: number;
   /** Between the agent and ctxflow: drop the answers with this text and sort the rest, last first. */
@@ -195,7 +253,9 @@ export function agentWorkflow(bindings: Bindings, path: string, shape: AgentShap
   const items = shape.items ?? 'one';
   const graph = new Graph();
   const inLoop = shape.onDone ? "$('Split').all()[$itemIndex].json" : "$('Loop').first(1, $runIndex).json";
-  const input = { one: "$('Webhook').item.json.body", many: "$('Split').item.json", loop: inLoop }[items];
+  const paths = { one: "$('Webhook').item.json.body", many: "$('Split').item.json", loop: inLoop };
+  // The objects of the Code node bring their own texts.
+  const input = shape.code === undefined ? paths[items] : '$json';
   const options: Record<string, unknown> = { endUserId: 'user-42' };
   if (shape.sendText !== undefined) options.sendText = shape.sendText;
 
@@ -216,7 +276,9 @@ export function agentWorkflow(bindings: Bindings, path: string, shape: AgentShap
     bindings.record(
       {
         agentNode:
-          shape.dropAndReorder === undefined && !shape.secondAgent && !shape.onDone ? undefined : 'AI Agent',
+          shape.dropAndReorder === undefined && !shape.secondAgent && !shape.onDone && !shape.code && !shape.skip
+            ? undefined
+            : 'AI Agent',
         answer: shape.secondAgent ? "={{ $('AI Agent').first(0, $runIndex).json.output }}" : undefined,
         question: `={{ ${input}.q }}`,
         conversationId: `={{ ${input}.conversationId }}`,
@@ -235,7 +297,11 @@ export function agentWorkflow(bindings: Bindings, path: string, shape: AgentShap
     graph.link('Webhook', 'Split');
     if (items === 'many') {
       graph.link('Split', 'AI Agent');
-      if (shape.dropAndReorder === undefined) {
+      if (shape.code !== undefined) {
+        graph.add(newObjects(shape.code));
+        graph.link('AI Agent', 'Code');
+        graph.link('Code', 'ctxflow');
+      } else if (shape.dropAndReorder === undefined) {
         graph.link('AI Agent', 'ctxflow');
       } else {
         graph.add(filterOut(shape.dropAndReorder), sortDescending('output'));
@@ -246,7 +312,13 @@ export function agentWorkflow(bindings: Bindings, path: string, shape: AgentShap
     } else if (shape.onDone) {
       graph.add(node('Loop', 'n8n-nodes-base.splitInBatches', 3, { options: {} }));
       graph.link('Split', 'Loop');
-      graph.link('Loop', 'ctxflow', 'main', 0);
+      if (shape.code === undefined) {
+        graph.link('Loop', 'ctxflow', 'main', 0);
+      } else {
+        graph.add(newObjects(shape.code));
+        graph.link('Loop', 'Code', 'main', 0);
+        graph.link('Code', 'ctxflow');
+      }
       graph.link('Loop', 'AI Agent', 'main', 1);
       graph.link('AI Agent', 'Loop');
     } else {
@@ -256,7 +328,17 @@ export function agentWorkflow(bindings: Bindings, path: string, shape: AgentShap
       );
       graph.link('Split', 'Loop');
       graph.link('Loop', 'Done', 'main', 0);
-      graph.link('Loop', 'AI Agent', 'main', 1);
+      if (shape.skip) {
+        graph.add(ifSkip(), ...replyAndMerge());
+        graph.link('Loop', 'If', 'main', 1);
+        graph.link('If', 'Reply', 'main', 0);
+        graph.link('If', 'Merge', 'main', 0, 0);
+        graph.link('Reply', 'Merge', 'main', 0, 1);
+        graph.link('Merge', 'ctxflow');
+        graph.link('If', 'AI Agent', 'main', 1);
+      } else {
+        graph.link('Loop', 'AI Agent', 'main', 1);
+      }
       if (shape.secondAgent) {
         graph.add(
           // Another tag than the one of the agent, so that its texts and tokens differ.
