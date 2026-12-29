@@ -24,6 +24,8 @@ const MARGIN_MS = 5;
 
 const NO_TIME = 'The time of the AI Agent run is not known: nothing is linked';
 const NOTHING_TO_LINK = 'Conversation ID and End User ID are empty: there is nothing to link';
+const UNSEEN =
+	'The AI Agent ran for items that the ctxflow node does not see: nothing is linked, so that the turn of one customer does not get the ids of another. Put the ctxflow node before the node that drops items, or loop over the items';
 const DIFFERENT =
 	'Items of one AI Agent run have different conversations or users: nothing is linked. Loop over the items to link each one';
 const NO_TRACE =
@@ -37,11 +39,15 @@ interface Entry {
 	conversationId: string;
 	endUserId: string;
 	warnings: string[];
+	/** The index of the item among the input items of the agent run, when it is known. */
+	item?: number;
 }
 
-/** The items of one agent run. */
+/** The items of one agent run that the node sees. */
 interface Link {
 	range: Range;
+	/** How many items the agent run had. */
+	itemCount: number;
 	entries: Entry[];
 }
 
@@ -70,13 +76,20 @@ function linkRange(graph: CallGraph, run: NodeRun): Range {
 	};
 }
 
+interface LinkedRun {
+	run: NodeRun;
+	range: Range;
+	itemCount: number;
+	item?: number;
+}
+
 /** The agent run behind an item with its time, or why the item cannot be linked. */
 function agentRunOf(
 	context: IExecuteFunctions,
 	graph: CallGraph | undefined,
 	parameters: Parameters,
 	itemIndex: number,
-): { run: NodeRun; range: Range } | string {
+): LinkedRun | string {
 	const agentName = agentNodeName(context, graph, parameters, itemIndex);
 	if (agentName === undefined) return DID_NOT_RUN;
 	const other = notAnAgent(context, agentName);
@@ -84,7 +97,10 @@ function agentRunOf(
 	try {
 		const agent = graph && findAgentRun(context, graph, agentName, itemIndex);
 		if (typeof agent === 'string') return agent;
-		if (agent) return { run: agent.run, range: linkRange(agent.graph, agent.run) };
+		if (agent) {
+			const { run, itemCount, itemIndex: item } = agent;
+			return { run, range: linkRange(agent.graph, run), itemCount, item };
+		}
 	} catch {
 		// The run data has a shape that cannot be read.
 	}
@@ -92,7 +108,9 @@ function agentRunOf(
 }
 
 /** Why the items of a run are not linked, or `undefined`. */
-function refusal({ entries }: Link): string | undefined {
+function refusal({ entries, itemCount }: Link): string | undefined {
+	const seen = new Set(entries.flatMap(({ item }) => (item === undefined ? [] : [item])));
+	if (seen.size < itemCount) return UNSEEN;
 	const [first] = entries;
 	const same = entries.every(
 		(entry) => entry.conversationId === first.conversationId && entry.endUserId === first.endUserId,
@@ -189,10 +207,14 @@ export async function link(
 				conversationId: parameters.optionalText('conversationId', 'Conversation ID'),
 				endUserId: parameters.optionalText('options.endUserId', 'End User ID'),
 				warnings: parameters.warnings,
+				item: agent.item,
 			};
 			const known = links.get(agent.run);
 			if (known) known.entries.push(entry);
-			else links.set(agent.run, { range: agent.range, entries: [entry] });
+			else {
+				const { range, itemCount } = agent;
+				links.set(agent.run, { range, itemCount, entries: [entry] });
+			}
 		} catch (error) {
 			const what = 'The turn could not be linked';
 			output[index] = failedItem(context, items[index], index, error, what);

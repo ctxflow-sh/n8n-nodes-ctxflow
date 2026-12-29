@@ -101,11 +101,16 @@ For each run of the AI Agent the node sends one span to that trace, with the con
 user ID and the time of the run. It sends no text: this operation does not add the question and the
 answer to the turn. Give at least one of the two IDs.
 
-- If one run of the AI Agent handles several items with different conversations or users, nothing is
-  linked for that run. To link each one, process one item at a time, for example with
-  **Loop Over Items**.
-- When only one conversation is linked in an execution, ctxflow gives it to every turn of that
-  execution, also to the turns of agents that have no ctxflow node. The same applies to the user.
+- The node links a turn only when it is certain which run of the AI Agent the item comes from. The
+  rule is the one of **Record** (see [Limits](#limits)). When it is not certain, nothing is linked
+  for that item: it has `sent: false` and `warning` says why.
+- When one run of the AI Agent handles several items, the run is linked only if the ctxflow node
+  sees all of them and they have the same conversation and the same user. After a node that drops
+  some of them, such as a **Filter**, nothing is linked. To link each one, process one item at a
+  time, for example with **Loop Over Items**.
+- When only one user is linked in an execution, ctxflow gives that user to every turn of the
+  execution, also to turns that have no link: those of agents without a ctxflow node, and of items
+  that do not reach it or cannot be linked. Do not link only some customers of one execution.
 
 ## Example workflow
 
