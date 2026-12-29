@@ -21,10 +21,10 @@ in ctxflow twice.
 In n8n, go to **Settings > Community Nodes > Install** and enter `@ctxflow/n8n-nodes-observer`. See
 the [n8n guide to community nodes](https://docs.n8n.io/integrations/community-nodes/installation/).
 
-n8n 3 does not load community packages that n8n has not verified, unless you allow them. This node
-is not verified: set `N8N_UNVERIFIED_PACKAGES_ENABLED=true` in the environment of n8n and restart
-it. Without it, **Community Nodes** has no **Install** button, and a node that you installed from
-there in n8n 2 stops loading after the upgrade. n8n 2 allows them by default.
+n8n 3 does not let you install community packages that n8n has not verified, unless you allow them.
+This node is not verified: set `N8N_UNVERIFIED_PACKAGES_ENABLED=true` in the environment of n8n and
+restart it. Without it, **Community Nodes** has no **Install** button. If you installed the node in
+n8n 2, set it before you upgrade: without it, n8n 3 may stop loading the node.
 
 ## Credential
 
