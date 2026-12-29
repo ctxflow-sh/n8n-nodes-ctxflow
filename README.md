@@ -1,9 +1,66 @@
-# @ctxflow/n8n-nodes-observer
+<p align="center">
+  <a href="https://ctxflow.sh">
+    <img src="https://raw.githubusercontent.com/ctxflow-sh/n8n-nodes-ctxflow/main/.github/assets/ctxflow-banner.png" alt="ctxflow.sh" width="720">
+  </a>
+</p>
 
-An [n8n](https://n8n.io) community node for [ctxflow](https://ctxflow.sh): see in ctxflow what your
-AI agents and workflows do, send scores of their answers and use the prompts that you manage there.
+<h3 align="center">See what your n8n AI agents really do.</h3>
 
-The **ctxflow** node has five operations:
+<p align="center">
+  The question, the answer, every model call, tool and document behind it, and each step of the workflow.<br>
+  One node, no code.
+</p>
+
+<p align="center">
+  <a href="https://www.npmjs.com/package/@ctxflow/n8n-nodes-observer"><img src="https://img.shields.io/npm/v/@ctxflow/n8n-nodes-observer?label=npm&color=27D3E0" alt="npm"></a>
+  <a href="https://github.com/ctxflow-sh/n8n-nodes-ctxflow/actions/workflows/ci.yml"><img src="https://github.com/ctxflow-sh/n8n-nodes-ctxflow/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue" alt="License: MIT"></a>
+  <a href="https://docs.ctxflow.sh"><img src="https://img.shields.io/badge/docs-docs.ctxflow.sh-27D3E0" alt="Documentation"></a>
+</p>
+
+<p align="center">
+  <a href="https://ctxflow.sh"><b>Website</b></a> ·
+  <a href="https://docs.ctxflow.sh"><b>Documentation</b></a> ·
+  <a href="#quickstart"><b>Quickstart</b></a> ·
+  <a href="https://github.com/ctxflow-sh/ctxflow-core"><b>Self-host</b></a> ·
+  <a href="https://app.ctxflow.sh"><b>Try the open beta</b></a>
+</p>
+
+---
+
+## Why
+
+An AI Agent in n8n gives you an answer. When the answer is wrong, you need to know why: what the
+model received, which tools it called, which documents it read. `@ctxflow/n8n-nodes-observer` is the
+[n8n](https://n8n.io) community node for [ctxflow](https://ctxflow.sh), observability for AI agents
+that work with retrieved context. Add it after your AI Agent and every turn is in ctxflow:
+
+- **Conversations**: each question and answer, grouped by conversation and by user.
+- **Model calls**: model, provider, tokens, messages and generated text.
+- **Tools and documents**: each tool call with its arguments and result, and the documents that a
+  vector store returned.
+- **Workflows**: each execution as a pipeline run, with one step for each node that ran.
+- **Scores and prompts**: send the vote of a user, and change a prompt without touching the workflow.
+
+<p align="center">
+  <img src="https://raw.githubusercontent.com/ctxflow-sh/n8n-nodes-ctxflow/main/.github/assets/workflow.png" alt="An n8n workflow with an AI Agent, its model, memory and tools, and the ctxflow node after the agent" width="720">
+</p>
+
+**Made to stay out of the way.** When ctxflow does not answer, recording does not stop your workflow.
+Turn off **Send Text** and no text of the questions and answers leaves n8n. The node has no runtime
+dependencies.
+
+## Quickstart
+
+1. [Install](#install) `@ctxflow/n8n-nodes-observer` in n8n.
+2. Create a project and an ingest key in [ctxflow](https://app.ctxflow.sh), or in your own
+   [self-hosted server](https://github.com/ctxflow-sh/ctxflow-core), and add the
+   [credential](#credential).
+3. Connect the **ctxflow** node after your AI Agent and set the question and the conversation.
+   [Turn > Record](#turn--record) has a workflow to copy and paste.
+4. Send a message. The turn is in **Conversations**.
+
+## Operations
 
 | Resource and operation                       | Use it to                                                                                                                | Where to put it            |
 | -------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------ | -------------------------- |
@@ -389,7 +446,8 @@ A disabled node counts as a step, because n8n records it.
 
 ## Tested versions
 
-n8n 2.50 and 3.7, with the AI Agent node in versions 2.2 and 3.
+n8n 2.50 and 3.7, with the AI Agent node in versions 2.2 and 3. A self-hosted ctxflow must be 0.8.0 or
+later.
 
 ## Limits
 
@@ -494,6 +552,11 @@ to Trace**.
   fallback text is also used when the Ingest Key is wrong.
 - ctxflow shows the prompt of a turn from its model calls. A turn without model calls shows none,
   and the calls of a sub-agent are not marked.
+
+## Contributing
+
+Issues and pull requests are welcome: see [CONTRIBUTING.md](CONTRIBUTING.md). Report a vulnerability
+in private, as [SECURITY.md](SECURITY.md) says.
 
 ## License
 
