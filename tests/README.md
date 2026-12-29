@@ -36,6 +36,8 @@ Build the package, set these variables and run from the repository root:
 | `CTXFLOW_TEST_INGEST_KEY` | Ingest key of the environment |
 | `CTXFLOW_TEST_READ_KEY` | Key that reads the API of ctxflow |
 | `CTXFLOW_TEST_ENVIRONMENT_ID` | Id of the environment |
+| `CTXFLOW_TEST_ADMIN_EMAIL` | Email of an admin of ctxflow, to create score fields and prompts |
+| `CTXFLOW_TEST_ADMIN_PASSWORD` | Password of that admin |
 
 ```sh
 node --test --test-reporter=spec tests/e2e/*.test.mts

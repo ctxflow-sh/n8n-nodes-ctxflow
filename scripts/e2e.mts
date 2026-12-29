@@ -365,10 +365,11 @@ interface Ctxflow {
 	ingestKey: string;
 	readKey: string;
 	environmentId: string;
+	admin: { email: string; password: string };
 }
 
 interface SetupOutput {
-	admin: { password: string };
+	admin: { email: string; password: string };
 	environments: { id: string; slug: string }[];
 	ingestKey: { environment: string; secret: string };
 	serviceKey: { secret: string };
@@ -415,6 +416,7 @@ async function startCtxflow(
 		ingestKey: secret(setup.ingestKey.secret),
 		readKey: secret(setup.serviceKey.secret),
 		environmentId: environment.id,
+		admin: setup.admin,
 	};
 	const child = await serve(binary, ['serve'], join(runDir, 'ctxflow.log'), { env: config });
 	await waitFor('ctxflow', child, () =>
@@ -563,6 +565,8 @@ async function main(folder: string): Promise<boolean> {
 				CTXFLOW_TEST_INGEST_KEY: ctxflow.ingestKey,
 				CTXFLOW_TEST_READ_KEY: ctxflow.readKey,
 				CTXFLOW_TEST_ENVIRONMENT_ID: ctxflow.environmentId,
+				CTXFLOW_TEST_ADMIN_EMAIL: ctxflow.admin.email,
+				CTXFLOW_TEST_ADMIN_PASSWORD: ctxflow.admin.password,
 			}),
 		);
 		if (!passed && !stopping) await printLogs(runDir);
