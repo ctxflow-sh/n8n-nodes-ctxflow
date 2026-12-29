@@ -1,7 +1,7 @@
 {
 	"name": "@ctxflow/n8n-nodes-observer",
 	"version": "0.0.0",
-	"description": "n8n node for ctxflow: record what an AI Agent did (question, answer, model calls, tools and retrieved documents), or add the conversation and the user to the traces that n8n exports",
+	"description": "n8n node for ctxflow: record what an AI Agent did (question, answer, model calls, tools and retrieved documents) and the steps of a workflow run, or add the conversation and the user to the traces that n8n exports",
 	"license": "MIT",
 	"homepage": "https://ctxflow.sh",
 	"keywords": [

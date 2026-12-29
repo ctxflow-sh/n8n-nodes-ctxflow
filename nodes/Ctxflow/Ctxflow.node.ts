@@ -12,6 +12,7 @@ import { link } from './link';
 import { record } from './record';
 import { RunData } from './runData';
 import { CREDENTIAL } from './send';
+import { recordWorkflow } from './workflow';
 
 function readRunData(context: IExecuteFunctions): CallGraph | undefined {
 	try {
@@ -30,7 +31,7 @@ export class Ctxflow implements INodeType {
 		group: ['output'],
 		version: [1],
 		subtitle: '={{ $parameter["operation"] + ": " + $parameter["resource"] }}',
-		description: 'Send what an AI Agent did to ctxflow',
+		description: 'Send AI Agent turns and workflow runs to ctxflow',
 		defaults: {
 			name: 'ctxflow',
 		},
@@ -44,6 +45,9 @@ export class Ctxflow implements INodeType {
 	async execute(this: IExecuteFunctions): Promise<INodeExecutionData[][]> {
 		const graph = readRunData(this);
 		const operation = this.getNodeParameter('operation', 0, 'record');
+		if (this.getNodeParameter('resource', 0, 'turn') === 'workflow') {
+			return [await recordWorkflow(this, graph)];
+		}
 		return [await (operation === 'link' ? link(this, graph) : record(this, graph))];
 	}
 }
