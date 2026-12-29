@@ -1,6 +1,30 @@
 # Tests
 
-End to end tests of the node: a real n8n 2.50.20, a real ctxflow and a stub model. Node 24, no dependencies.
+End to end tests of the node: a real n8n, a real ctxflow and a stub model. Node 24, no dependencies.
+
+## Run it with the script
+
+Linux, Node 24, PostgreSQL 17 server binaries, `npm`, `bash` and `tar`. No Docker.
+
+```sh
+npm ci && npm run build
+node scripts/e2e.mts ~/.cache/ctxflow-e2e
+```
+
+The script starts its own PostgreSQL and ctxflow (the binary of the public image
+`ghcr.io/ctxflow-sh/ctxflow-core`), sets ctxflow up, installs n8n, runs the suite and stops
+everything. CI runs the same script.
+
+- Everything is in the folder that you give. `n8n/` is a cache that stays (2.5 GB); `run-*` is
+  removed at the end. Use a folder on disk, not in memory. As root, the folder must also be
+  reachable by the `postgres` account.
+- `E2E_PG_BIN`: folder of the PostgreSQL binaries, if they are not in `/usr/lib/postgresql/17/bin`
+  or in `PATH`.
+- `CTXFLOW_IMAGE_TAG`: tag of the ctxflow image (default `staging`).
+- `node scripts/e2e.mts --clean <folder>` stops and removes what a killed run left behind.
+- The n8n version is in `scripts/n8n/package.json`, with its lockfile.
+
+## Run it against servers that you started
 
 Build the package, set these variables and run from the repository root:
 
