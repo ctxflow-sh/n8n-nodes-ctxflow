@@ -1,4 +1,6 @@
 /** Readers of the public API of ctxflow, with bounded waits. */
+import type { Score } from './ctxflow-admin.mts';
+import type { OtlpSpan } from './proxy.mts';
 import { setTimeout as sleep } from 'node:timers/promises';
 import type { CtxflowConfig } from './config.mts';
 
@@ -68,7 +70,13 @@ export interface TurnText {
   toolCalls: { toolCallId: string; input: Text; output: Text }[];
 }
 
+export interface TurnDetail {
+  prompts: { name: string; version: number | null }[];
+  scores: Score[];
+}
+
 export interface TraceSpan {
+  ledgerSeq: number;
   spanId: string;
   parentSpanId: string | null;
   name: string;
@@ -85,10 +93,28 @@ export interface Trace {
   };
 }
 
+export interface PipelineStep {
+  name: string;
+  status: string;
+  spanId: string;
+  startedAt: string;
+  endedAt: string;
+  turns: { ref: string }[];
+}
+
 export interface PipelineRun {
+  ref: string;
+  name: string;
+  status: string;
   stepCount: number;
+  failedSteps: number;
   traceCount: number;
-  steps: { name: string; spanId: string }[];
+  steps: PipelineStep[];
+}
+
+export interface PipelineGraph {
+  nodes: { name: string }[];
+  edges: { from: string; to: string; kind: string }[];
 }
 
 /** Everything the suite reads about one turn. */
@@ -140,7 +166,25 @@ export function ctxflowReader(config: CtxflowConfig) {
 
   return {
     findConversation,
+    turnDetail: (turnRef: string) =>
+      get<TurnDetail>(`/turns/${turnRef}`),
+    /** A span as ctxflow stored it. */
+    storedSpan: async (ledgerSeq: number) =>
+      (await get<{ payload: { span: OtlpSpan } }>(`/ledger/events/${ledgerSeq}`)).payload.span,
     pipelineRun: (runRef: string) => get<PipelineRun>(`/pipelines/${encodeURIComponent(runRef)}`),
+    pipelineGraph: (runRef: string) =>
+      get<PipelineGraph>(`/pipelines/${encodeURIComponent(runRef)}/graph`),
+    /** The newest pipeline runs. */
+    pipelines: () => get<{ items: { ref: string; name: string | null }[] }>('/pipelines?limit=50'),
+    /** Wait for the trace to hold at least `steps` steps of a pipeline run. */
+    async trace(traceId: string, steps: number): Promise<Trace> {
+      return poll(`trace ${traceId} with ${steps} steps`, async () => {
+        const page = await get<{ items: { traceRef: string }[] }>(`/traces?traceId=${traceId}`);
+        if (!page.items[0]) return undefined;
+        const trace = await get<Trace>(`/traces/${page.items[0].traceRef}`);
+        return trace.links.steps.length >= steps ? trace : undefined;
+      });
+    },
     /**
      * Wait for the trace to have the root that n8n exports and these spans. n8n sends its
      * spans in batches, and the root ends last.

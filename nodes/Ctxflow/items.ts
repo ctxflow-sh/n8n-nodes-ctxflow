@@ -1,5 +1,6 @@
-/** What both operations do with the items: the agent run behind each, and what they give back. */
+/** What the operations do with the items: the agent run behind each, and what they give back. */
 import {
+	NodeApiError,
 	NodeOperationError,
 	type IDataObject,
 	type IExecuteFunctions,
@@ -91,6 +92,45 @@ export function failedItem(
 		sent: false,
 		warning: wrongConfiguration ? reason : `${what}: ${reason}`,
 	});
+}
+
+/** An error of n8n, for the operations that fail when they cannot do their work. */
+export type ItemError = NodeApiError | NodeOperationError;
+
+/** A request that ctxflow did not answer well. `reason` must not hold the key. */
+export function apiError(
+	context: IExecuteFunctions,
+	itemIndex: number,
+	reason: string,
+	status?: number,
+): NodeApiError {
+	const httpCode = status === undefined ? undefined : String(status);
+	// Never the error of the request itself: it holds the headers, with the key.
+	return new NodeApiError(
+		context.getNode(),
+		{ message: reason },
+		{ message: reason, itemIndex, httpCode },
+	);
+}
+
+export function itemError(
+	context: IExecuteFunctions,
+	itemIndex: number,
+	error: unknown,
+): ItemError {
+	if (error instanceof NodeApiError || error instanceof NodeOperationError) return error;
+	const reason = error instanceof Error ? error.message : String(error);
+	return new NodeOperationError(context.getNode(), reason, { itemIndex });
+}
+
+/** Stops the workflow or, with On Error set to continue, gives the item with the error. */
+export function failedWithError(
+	context: IExecuteFunctions,
+	itemIndex: number,
+	error: ItemError,
+): INodeExecutionData {
+	if (!context.continueOnFail()) throw error;
+	return { json: { error: error.message }, pairedItem: { item: itemIndex } };
 }
 
 export function hintNotSent(

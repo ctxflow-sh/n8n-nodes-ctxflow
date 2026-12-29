@@ -24,3 +24,16 @@ export function ctxflowConfig(): CtxflowConfig {
     environmentId: required('CTXFLOW_TEST_ENVIRONMENT_ID'),
   };
 }
+
+export interface AdminConfig {
+  email: string;
+  password: string;
+}
+
+/** The admin of ctxflow: only a person can create score fields and prompts. */
+export function adminConfig(): AdminConfig {
+  return {
+    email: required('CTXFLOW_TEST_ADMIN_EMAIL'),
+    password: required('CTXFLOW_TEST_ADMIN_PASSWORD'),
+  };
+}

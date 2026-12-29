@@ -1,0 +1,726 @@
+{
+  "assignment": [
+    {
+      "name": "50/50, bucket 0",
+      "seed": "r7k2",
+      "key": "user-134",
+      "variants": [
+        {
+          "version": 12,
+          "weight": 50
+        },
+        {
+          "version": 13,
+          "weight": 50
+        }
+      ],
+      "bucket": 0,
+      "version": 12
+    },
+    {
+      "name": "50/50, bucket 49",
+      "seed": "r7k2",
+      "key": "user-75",
+      "variants": [
+        {
+          "version": 12,
+          "weight": 50
+        },
+        {
+          "version": 13,
+          "weight": 50
+        }
+      ],
+      "bucket": 49,
+      "version": 12
+    },
+    {
+      "name": "50/50, bucket 50",
+      "seed": "r7k2",
+      "key": "user-3",
+      "variants": [
+        {
+          "version": 12,
+          "weight": 50
+        },
+        {
+          "version": 13,
+          "weight": 50
+        }
+      ],
+      "bucket": 50,
+      "version": 13
+    },
+    {
+      "name": "50/50, bucket 99",
+      "seed": "r7k2",
+      "key": "user-7",
+      "variants": [
+        {
+          "version": 12,
+          "weight": 50
+        },
+        {
+          "version": 13,
+          "weight": 50
+        }
+      ],
+      "bucket": 99,
+      "version": 13
+    },
+    {
+      "name": "1/99, bucket 0",
+      "seed": "r7k2",
+      "key": "user-134",
+      "variants": [
+        {
+          "version": 1,
+          "weight": 1
+        },
+        {
+          "version": 2,
+          "weight": 99
+        }
+      ],
+      "bucket": 0,
+      "version": 1
+    },
+    {
+      "name": "1/99, bucket 1",
+      "seed": "r7k2",
+      "key": "user-77",
+      "variants": [
+        {
+          "version": 1,
+          "weight": 1
+        },
+        {
+          "version": 2,
+          "weight": 99
+        }
+      ],
+      "bucket": 1,
+      "version": 2
+    },
+    {
+      "name": "1/99, bucket 99",
+      "seed": "r7k2",
+      "key": "user-7",
+      "variants": [
+        {
+          "version": 1,
+          "weight": 1
+        },
+        {
+          "version": 2,
+          "weight": 99
+        }
+      ],
+      "bucket": 99,
+      "version": 2
+    },
+    {
+      "name": "99/1, bucket 0",
+      "seed": "r7k2",
+      "key": "user-134",
+      "variants": [
+        {
+          "version": 1,
+          "weight": 99
+        },
+        {
+          "version": 2,
+          "weight": 1
+        }
+      ],
+      "bucket": 0,
+      "version": 1
+    },
+    {
+      "name": "99/1, bucket 98",
+      "seed": "r7k2",
+      "key": "user-66",
+      "variants": [
+        {
+          "version": 1,
+          "weight": 99
+        },
+        {
+          "version": 2,
+          "weight": 1
+        }
+      ],
+      "bucket": 98,
+      "version": 1
+    },
+    {
+      "name": "99/1, bucket 99",
+      "seed": "r7k2",
+      "key": "user-7",
+      "variants": [
+        {
+          "version": 1,
+          "weight": 99
+        },
+        {
+          "version": 2,
+          "weight": 1
+        }
+      ],
+      "bucket": 99,
+      "version": 2
+    },
+    {
+      "name": "10/20/70, bucket 0",
+      "seed": "r7k2",
+      "key": "user-134",
+      "variants": [
+        {
+          "version": 3,
+          "weight": 10
+        },
+        {
+          "version": 7,
+          "weight": 20
+        },
+        {
+          "version": 12,
+          "weight": 70
+        }
+      ],
+      "bucket": 0,
+      "version": 3
+    },
+    {
+      "name": "10/20/70, bucket 9",
+      "seed": "r7k2",
+      "key": "user-338",
+      "variants": [
+        {
+          "version": 3,
+          "weight": 10
+        },
+        {
+          "version": 7,
+          "weight": 20
+        },
+        {
+          "version": 12,
+          "weight": 70
+        }
+      ],
+      "bucket": 9,
+      "version": 3
+    },
+    {
+      "name": "10/20/70, bucket 10",
+      "seed": "r7k2",
+      "key": "user-104",
+      "variants": [
+        {
+          "version": 3,
+          "weight": 10
+        },
+        {
+          "version": 7,
+          "weight": 20
+        },
+        {
+          "version": 12,
+          "weight": 70
+        }
+      ],
+      "bucket": 10,
+      "version": 7
+    },
+    {
+      "name": "10/20/70, bucket 29",
+      "seed": "r7k2",
+      "key": "user-10",
+      "variants": [
+        {
+          "version": 3,
+          "weight": 10
+        },
+        {
+          "version": 7,
+          "weight": 20
+        },
+        {
+          "version": 12,
+          "weight": 70
+        }
+      ],
+      "bucket": 29,
+      "version": 7
+    },
+    {
+      "name": "10/20/70, bucket 30",
+      "seed": "r7k2",
+      "key": "user-6",
+      "variants": [
+        {
+          "version": 3,
+          "weight": 10
+        },
+        {
+          "version": 7,
+          "weight": 20
+        },
+        {
+          "version": 12,
+          "weight": 70
+        }
+      ],
+      "bucket": 30,
+      "version": 12
+    },
+    {
+      "name": "10/20/70, bucket 99",
+      "seed": "r7k2",
+      "key": "user-7",
+      "variants": [
+        {
+          "version": 3,
+          "weight": 10
+        },
+        {
+          "version": 7,
+          "weight": 20
+        },
+        {
+          "version": 12,
+          "weight": 70
+        }
+      ],
+      "bucket": 99,
+      "version": 12
+    },
+    {
+      "name": "ten variants, ascii",
+      "seed": "r7k2",
+      "key": "conv-42",
+      "variants": [
+        {
+          "version": 1,
+          "weight": 10
+        },
+        {
+          "version": 2,
+          "weight": 10
+        },
+        {
+          "version": 3,
+          "weight": 10
+        },
+        {
+          "version": 4,
+          "weight": 10
+        },
+        {
+          "version": 5,
+          "weight": 10
+        },
+        {
+          "version": 6,
+          "weight": 10
+        },
+        {
+          "version": 7,
+          "weight": 10
+        },
+        {
+          "version": 8,
+          "weight": 10
+        },
+        {
+          "version": 9,
+          "weight": 10
+        },
+        {
+          "version": 10,
+          "weight": 10
+        }
+      ],
+      "bucket": 52,
+      "version": 6
+    },
+    {
+      "name": "ten variants, precomposed accent",
+      "seed": "r7k2",
+      "key": "andré",
+      "variants": [
+        {
+          "version": 1,
+          "weight": 10
+        },
+        {
+          "version": 2,
+          "weight": 10
+        },
+        {
+          "version": 3,
+          "weight": 10
+        },
+        {
+          "version": 4,
+          "weight": 10
+        },
+        {
+          "version": 5,
+          "weight": 10
+        },
+        {
+          "version": 6,
+          "weight": 10
+        },
+        {
+          "version": 7,
+          "weight": 10
+        },
+        {
+          "version": 8,
+          "weight": 10
+        },
+        {
+          "version": 9,
+          "weight": 10
+        },
+        {
+          "version": 10,
+          "weight": 10
+        }
+      ],
+      "bucket": 83,
+      "version": 9
+    },
+    {
+      "name": "ten variants, the same word decomposed: no normalization",
+      "seed": "r7k2",
+      "key": "andré",
+      "variants": [
+        {
+          "version": 1,
+          "weight": 10
+        },
+        {
+          "version": 2,
+          "weight": 10
+        },
+        {
+          "version": 3,
+          "weight": 10
+        },
+        {
+          "version": 4,
+          "weight": 10
+        },
+        {
+          "version": 5,
+          "weight": 10
+        },
+        {
+          "version": 6,
+          "weight": 10
+        },
+        {
+          "version": 7,
+          "weight": 10
+        },
+        {
+          "version": 8,
+          "weight": 10
+        },
+        {
+          "version": 9,
+          "weight": 10
+        },
+        {
+          "version": 10,
+          "weight": 10
+        }
+      ],
+      "bucket": 66,
+      "version": 7
+    },
+    {
+      "name": "ten variants, cjk",
+      "seed": "r7k2",
+      "key": "会話-7",
+      "variants": [
+        {
+          "version": 1,
+          "weight": 10
+        },
+        {
+          "version": 2,
+          "weight": 10
+        },
+        {
+          "version": 3,
+          "weight": 10
+        },
+        {
+          "version": 4,
+          "weight": 10
+        },
+        {
+          "version": 5,
+          "weight": 10
+        },
+        {
+          "version": 6,
+          "weight": 10
+        },
+        {
+          "version": 7,
+          "weight": 10
+        },
+        {
+          "version": 8,
+          "weight": 10
+        },
+        {
+          "version": 9,
+          "weight": 10
+        },
+        {
+          "version": 10,
+          "weight": 10
+        }
+      ],
+      "bucket": 55,
+      "version": 6
+    },
+    {
+      "name": "ten variants, astral characters",
+      "seed": "r7k2",
+      "key": "😀🚀",
+      "variants": [
+        {
+          "version": 1,
+          "weight": 10
+        },
+        {
+          "version": 2,
+          "weight": 10
+        },
+        {
+          "version": 3,
+          "weight": 10
+        },
+        {
+          "version": 4,
+          "weight": 10
+        },
+        {
+          "version": 5,
+          "weight": 10
+        },
+        {
+          "version": 6,
+          "weight": 10
+        },
+        {
+          "version": 7,
+          "weight": 10
+        },
+        {
+          "version": 8,
+          "weight": 10
+        },
+        {
+          "version": 9,
+          "weight": 10
+        },
+        {
+          "version": 10,
+          "weight": 10
+        }
+      ],
+      "bucket": 74,
+      "version": 8
+    },
+    {
+      "name": "ten variants, a colon and inner spaces",
+      "seed": "r7k2",
+      "key": "tenant: 7 : user",
+      "variants": [
+        {
+          "version": 1,
+          "weight": 10
+        },
+        {
+          "version": 2,
+          "weight": 10
+        },
+        {
+          "version": 3,
+          "weight": 10
+        },
+        {
+          "version": 4,
+          "weight": 10
+        },
+        {
+          "version": 5,
+          "weight": 10
+        },
+        {
+          "version": 6,
+          "weight": 10
+        },
+        {
+          "version": 7,
+          "weight": 10
+        },
+        {
+          "version": 8,
+          "weight": 10
+        },
+        {
+          "version": 9,
+          "weight": 10
+        },
+        {
+          "version": 10,
+          "weight": 10
+        }
+      ],
+      "bucket": 1,
+      "version": 1
+    },
+    {
+      "name": "ten variants, 256 characters",
+      "seed": "r7k2",
+      "key": "kkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkk",
+      "variants": [
+        {
+          "version": 1,
+          "weight": 10
+        },
+        {
+          "version": 2,
+          "weight": 10
+        },
+        {
+          "version": 3,
+          "weight": 10
+        },
+        {
+          "version": 4,
+          "weight": 10
+        },
+        {
+          "version": 5,
+          "weight": 10
+        },
+        {
+          "version": 6,
+          "weight": 10
+        },
+        {
+          "version": 7,
+          "weight": 10
+        },
+        {
+          "version": 8,
+          "weight": 10
+        },
+        {
+          "version": 9,
+          "weight": 10
+        },
+        {
+          "version": 10,
+          "weight": 10
+        }
+      ],
+      "bucket": 31,
+      "version": 4
+    },
+    {
+      "name": "unicode seed",
+      "seed": "séed-漢",
+      "key": "conv-42",
+      "variants": [
+        {
+          "version": 1,
+          "weight": 10
+        },
+        {
+          "version": 2,
+          "weight": 10
+        },
+        {
+          "version": 3,
+          "weight": 10
+        },
+        {
+          "version": 4,
+          "weight": 10
+        },
+        {
+          "version": 5,
+          "weight": 10
+        },
+        {
+          "version": 6,
+          "weight": 10
+        },
+        {
+          "version": 7,
+          "weight": 10
+        },
+        {
+          "version": 8,
+          "weight": 10
+        },
+        {
+          "version": 9,
+          "weight": 10
+        },
+        {
+          "version": 10,
+          "weight": 10
+        }
+      ],
+      "bucket": 50,
+      "version": 6
+    },
+    {
+      "name": "one variant",
+      "seed": "r7k2",
+      "key": "anyone",
+      "variants": [
+        {
+          "version": 5,
+          "weight": 100
+        }
+      ],
+      "bucket": 17,
+      "version": 5
+    },
+    {
+      "name": "listed out of order: walked ascending",
+      "seed": "r7k2",
+      "key": "user-1",
+      "variants": [
+        {
+          "version": 9,
+          "weight": 30
+        },
+        {
+          "version": 2,
+          "weight": 30
+        },
+        {
+          "version": 4,
+          "weight": 40
+        }
+      ],
+      "bucket": 37,
+      "version": 4
+    }
+  ]
+}

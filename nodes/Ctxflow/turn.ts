@@ -19,8 +19,16 @@ export interface TurnOptions {
 	execution: Record<string, string | undefined>;
 	/** Node type of each tool connected to the agent, sub-agents included. */
 	toolTypes: Map<string, string>;
+	/** The managed prompt that the agent used. */
+	prompt?: { name: string; version?: number };
 	/** The input item of the node; used when there is no run data. */
 	item: Record<string, unknown>;
+	/** Where the turn goes in the run of the workflow; without it, the turn has its own trace. */
+	workflowRun?: {
+		traceId: string;
+		/** The step of the agent run, or the run itself when the agent run is not known. */
+		parentOf(agentRun?: NodeRun): string;
+	};
 }
 
 /** The agent run that produced the item, with the item's place in it. */
@@ -62,12 +70,17 @@ const KNOWN_ERRORS = new Set([
 	'WorkflowOperationError',
 ]);
 
+/** The name of an error as it may leave n8n without its message. */
+export function errorType(name: string | undefined): string {
+	return name && KNOWN_ERRORS.has(name) ? name : 'Error';
+}
+
 function runError(error: RunError | undefined): Span['error'] {
 	return error && { type: error.name, message: error.message };
 }
 
 /** The error of an item that an agent let go on: through its error output, or without an answer. */
-function itemError(json: Record<string, unknown>, fromErrorOutput = false): Span['error'] {
+function errorOfItem(json: Record<string, unknown>, fromErrorOutput = false): Span['error'] {
 	const error = json.error ?? undefined;
 	if (!fromErrorOutput && (error === undefined || json.output !== undefined)) return undefined;
 	return { type: 'Error', message: asString(error) ?? asString(asRecord(error).message) };
@@ -82,13 +95,13 @@ function agentError(
 	input: Record<string, unknown>,
 ): Span['error'] {
 	if (run.error) return runError(run.error);
-	if (itemCount > 1 && itemIndex === undefined) return itemError(input);
+	if (itemCount > 1 && itemIndex === undefined) return errorOfItem(input);
 	for (const [output, items] of run.mainOutputs.entries()) {
 		const item = items
 			.map(asRecord)
 			.find((entry) => itemCount === 1 || asNumber(asRecord(entry.pairedItem).item) === itemIndex);
 		// The first output of an agent is its answer; another one is its error output.
-		if (item) return itemError(asRecord(item.json), output > 0);
+		if (item) return errorOfItem(asRecord(item.json), output > 0);
 	}
 	return undefined;
 }
@@ -96,10 +109,14 @@ function agentError(
 class TurnBuilder {
 	readonly spans: Span[] = [];
 	readonly warnings = new Set<string>();
-	readonly traceId = newTraceId();
+	readonly traceId: string;
 	private readonly visited = new Set<NodeRun>();
+	/** The span of the turn: the model calls directly in it are the agent's own. */
+	private turnSpanId?: string;
 
-	constructor(private readonly options: TurnOptions) {}
+	constructor(private readonly options: TurnOptions) {
+		this.traceId = options.workflowRun?.traceId ?? newTraceId();
+	}
 
 	/** Text of the user's workflow, only when it may leave n8n. */
 	private text(value: unknown): string | undefined {
@@ -108,7 +125,7 @@ class TurnBuilder {
 
 	private status(error: Span['error']): Span['error'] {
 		if (!error || this.options.sendText) return error;
-		return { type: error.type && KNOWN_ERRORS.has(error.type) ? error.type : 'Error' };
+		return { type: errorType(error.type) };
 	}
 
 	private add(span: Omit<Span, 'traceId'>): Span {
@@ -138,9 +155,10 @@ class TurnBuilder {
 	}
 
 	/** The root span, filled with what the parameters of the node say. */
-	private root(range: Range, error: Span['error']): Span {
+	private root(range: Range, error: Span['error'], agentRun?: NodeRun): Span {
 		const { options } = this;
-		const span = this.agentSpan(options.agentName, range);
+		const parentSpanId = options.workflowRun?.parentOf(agentRun);
+		const span = this.agentSpan(options.agentName, range, parentSpanId);
 		Object.assign(span.attributes, {
 			'ctxflow.conversation.id': options.conversationId,
 			'ctxflow.end_user.id': options.endUserId,
@@ -148,8 +166,15 @@ class TurnBuilder {
 			'output.value': error ? undefined : this.text(options.answer),
 			...options.execution,
 		});
+		Object.assign(span.attributes, this.promptMarks());
 		span.error = this.status(error);
+		this.turnSpanId = span.spanId;
 		return span;
+	}
+
+	private promptMarks(): Span['attributes'] {
+		const { prompt } = this.options;
+		return { 'ctxflow.prompt.name': prompt?.name, 'ctxflow.prompt.version': prompt?.version };
 	}
 
 	private modelSpan(run: NodeRun, parentSpanId: string): void {
@@ -170,6 +195,7 @@ class TurnBuilder {
 			name: model === undefined ? 'chat' : `chat ${model}`,
 			...rangeOf(run),
 			attributes: {
+				...(parentSpanId === this.turnSpanId && this.promptMarks()),
 				'ctxflow.llm.operation': 'chat',
 				'ctxflow.llm.model': model,
 				'ctxflow.llm.provider': asString(tracing['gen_ai.provider.name']),
@@ -221,7 +247,7 @@ class TurnBuilder {
 	): void {
 		const subAgent = AGENT_TOOL_TYPE.test(this.options.toolTypes.get(run.node) ?? '');
 		const outputs = run.output.map((item) => asRecord(item).json);
-		const error = runError(run.error) ?? (subAgent ? itemError(asRecord(outputs[0])) : undefined);
+		const error = runError(run.error) ?? (subAgent ? errorOfItem(asRecord(outputs[0])) : undefined);
 		const result = toolResult(outputs);
 		const { range } = graph.analyze(run);
 		const span = this.toolSpan(
@@ -293,7 +319,7 @@ class TurnBuilder {
 	fromRunData(agent: AgentRun): Turn {
 		const { graph, run, itemCount, itemIndex } = agent;
 		const analysis = graph.analyze(run);
-		const root = this.root(analysis.range, agentError(agent, this.options.item));
+		const root = this.root(analysis.range, agentError(agent, this.options.item), run);
 		// Says by itself why model calls are missing.
 		if (analysis.unattributed) {
 			this.warnings.add(
@@ -322,7 +348,7 @@ class TurnBuilder {
 	fromItem(warning?: string): Turn {
 		const now = Date.now();
 		const range = { startMs: now, endMs: now };
-		const root = this.root(range, itemError(this.options.item));
+		const root = this.root(range, errorOfItem(this.options.item));
 		if (warning !== undefined) {
 			this.warnings.add(warning);
 			return this.finish(root);

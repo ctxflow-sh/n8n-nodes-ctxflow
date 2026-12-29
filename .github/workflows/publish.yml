@@ -1,0 +1,67 @@
+name: Publish
+
+# Publishes to npm when a tag vX.Y.Z (or vX.Y.Z-pre.N) of a commit of main is pushed, with trusted
+# publishing: no npm token, and npm adds a provenance statement. The trusted publisher of the
+# package on npmjs.com names this file and the environment `npm`.
+on:
+  push:
+    tags: ['v*.*.*']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: publish-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check that the repository is public
+        if: github.event.repository.private
+        run: |
+          echo "::error::The repository is private: npm provenance needs a public one. Nothing is published."
+          exit 1
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+      - name: Check the tag
+        run: |
+          if ! [[ "$GITHUB_REF_NAME" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "::error::The tag $GITHUB_REF_NAME is not vX.Y.Z or vX.Y.Z-pre.N."
+            exit 1
+          fi
+          if ! git merge-base --is-ancestor "$GITHUB_SHA" origin/main; then
+            echo "::error::The tag $GITHUB_REF_NAME is not on main. Nothing is published."
+            exit 1
+          fi
+
+  ci:
+    needs: verify
+    uses: ./.github/workflows/ci.yml
+
+  publish:
+    needs: ci
+    # Trusted publishing and provenance work only on a runner of GitHub.
+    runs-on: ubuntu-latest
+    environment: npm
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      # npm 11.5.1 or later publishes with OIDC; Node 24 has it. No cache in a release.
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 24
+      - run: npm ci --ignore-scripts
+      # The repository keeps 0.0.0: the tag is the version, and it is not committed.
+      - name: Set the version of the tag
+        run: npm version "${GITHUB_REF_NAME#v}" --no-git-tag-version --allow-same-version
+      - run: npm run build
+      - name: Publish to npm
+        run: |
+          dist_tag=latest
+          if [[ "$GITHUB_REF_NAME" == *-* ]]; then dist_tag=next; fi
+          npm publish --provenance --access public --tag "$dist_tag"

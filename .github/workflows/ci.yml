@@ -1,6 +1,8 @@
 name: CI
 
 on:
+  # publish.yml runs these jobs before it publishes a tag.
+  workflow_call:
   pull_request:
   push:
     branches:
@@ -18,8 +20,8 @@ jobs:
   check:
     runs-on: ${{ vars.CI_RUNNER || 'ubuntu-latest' }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: 'lts/*'
           cache: npm
@@ -38,8 +40,8 @@ jobs:
       # On disk, at a fixed path for the cache, and reachable by the account that runs PostgreSQL.
       E2E_DIR: /var/tmp/ctxflow-e2e
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: 24
           cache: npm
@@ -59,7 +61,7 @@ jobs:
           fi
           as_root apt-get install -y postgresql-17
       # A self-hosted runner keeps the folder between runs.
-      - uses: actions/cache@v4
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         if: runner.environment == 'github-hosted'
         with:
           path: ${{ env.E2E_DIR }}/n8n

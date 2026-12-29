@@ -48,12 +48,21 @@ export function attribute(span: OtlpSpan, key: string): string | string[] | unde
   return value?.intValue === undefined ? value?.stringValue : String(value.intValue);
 }
 
-export async function startProxy(target: string): Promise<RecordingProxy> {
+/** A `GET` that the proxy answers itself: the body, or undefined to pass the request on. */
+export type Stub = (path: string) => unknown;
+
+export async function startProxy(target: string, stub?: Stub): Promise<RecordingProxy> {
   const requests: RecordedRequest[] = [];
   const server = await listen(async (request, response) => {
     const body = await readBody(request);
     const path = request.url ?? '/';
     if (request.method === 'POST') requests.push({ path, raw: body.toString() });
+    const stubbed = request.method === 'GET' ? stub?.(path) : undefined;
+    if (stubbed !== undefined) {
+      response.writeHead(200, { 'content-type': 'application/json' });
+      response.end(JSON.stringify(stubbed));
+      return;
+    }
     const headers: Record<string, string> = {};
     for (const name of ['authorization', 'content-type', 'user-agent']) {
       const value = request.headers[name];

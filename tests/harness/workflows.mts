@@ -154,7 +154,7 @@ function replyAndMerge(): WorkflowNode[] {
   ];
 }
 
-function model(bindings: Bindings, name: string, id: string): WorkflowNode {
+function model(bindings: Pick<Bindings, 'model' | 'modelUrl'>, name: string, id: string): WorkflowNode {
   return node(
     name,
     `${LANGCHAIN}lmChatOpenAi`,
@@ -208,6 +208,117 @@ export function ingestWorkflow(bindings: Bindings, path: string, store: string):
   graph.link('Split', 'Store');
   graph.link('Loader', 'Store', 'ai_document');
   graph.link('Embeddings', 'Store', 'ai_embedding');
+  return graph.build(path);
+}
+
+function set(name: string, field: string, value: string): WorkflowNode {
+  return node(name, 'n8n-nodes-base.set', 3.4, {
+    assignments: { assignments: [{ id: field, name: field, value, type: 'string' }] },
+    includeOtherFields: true,
+    options: {},
+  });
+}
+
+/**
+ * No agent. `Split` feeds an IF, whose "false" branch `Standard` gets nothing when every item
+ * is `vip`, and `Audit`. `Merge` joins `Vip` and `Audit`, and `ctxflow` ends the workflow.
+ */
+export function branchWorkflow(path: string, ctxflow: WorkflowNode): Record<string, unknown> {
+  const graph = new Graph();
+  graph.add(
+    webhook(path),
+    splitOut('body.items'),
+    node('Check', 'n8n-nodes-base.if', 2.2, {
+      conditions: {
+        options: { caseSensitive: true, leftValue: '', typeValidation: 'loose', version: 2 },
+        conditions: [
+          {
+            id: 'vip',
+            leftValue: '={{ $json.vip }}',
+            rightValue: '',
+            operator: { type: 'boolean', operation: 'true', singleValue: true },
+          },
+        ],
+        combinator: 'and',
+      },
+      looseTypeValidation: true,
+      options: {},
+    }),
+    set('Vip', 'note', 'SENTINEL-VIP'),
+    set('Standard', 'note', 'SENTINEL-STANDARD'),
+    set('Audit', 'audit', 'SENTINEL-AUDIT'),
+    node('Merge', 'n8n-nodes-base.merge', 3.2, { mode: 'append' }),
+    ctxflow,
+  );
+  graph.link('Webhook', 'Split');
+  graph.link('Split', 'Check');
+  graph.link('Split', 'Audit');
+  graph.link('Check', 'Vip', 'main', 0);
+  graph.link('Check', 'Standard', 'main', 1);
+  graph.link('Vip', 'Merge', 'main', 0, 0);
+  graph.link('Audit', 'Merge', 'main', 0, 1);
+  graph.link('Merge', 'ctxflow');
+  return graph.build(path);
+}
+
+/** `Fails` throws and goes on; it is the only node whose run has an error. */
+export function failingWorkflow(path: string, ctxflow: WorkflowNode): Record<string, unknown> {
+  const graph = new Graph();
+  graph.add(
+    webhook(path),
+    set('Before', 'note', 'SENTINEL-BEFORE'),
+    node(
+      'Fails',
+      'n8n-nodes-base.stopAndError',
+      1,
+      { errorMessage: 'SENTINEL-FAILURE' },
+      { onError: 'continueRegularOutput' },
+    ),
+    node('After', 'n8n-nodes-base.noOp', 1, {}),
+    ctxflow,
+  );
+  graph.link('Webhook', 'Before');
+  graph.link('Before', 'Fails');
+  graph.link('Fails', 'After');
+  graph.link('After', 'ctxflow');
+  return graph.build(path);
+}
+
+/** Webhook and these nodes, one after the other. */
+export function chainWorkflow(path: string, ...nodes: WorkflowNode[]): Record<string, unknown> {
+  const graph = new Graph();
+  graph.add(webhook(path), ...nodes);
+  nodes.forEach((next, i) => graph.link(nodes[i - 1]?.name ?? 'Webhook', next.name));
+  return graph.build(path);
+}
+
+/** Webhook, one item for each entry of the list in this field, and this node. */
+export function splitWorkflow(path: string, field: string, last: WorkflowNode): Record<string, unknown> {
+  const graph = new Graph();
+  graph.add(webhook(path), splitOut(field), last);
+  graph.link('Webhook', 'Split');
+  graph.link('Split', last.name);
+  return graph.build(path);
+}
+
+/** Webhook, `before`, an AI Agent with a calculator, and the nodes of `after` in a chain. */
+export function agentChainWorkflow(
+  path: string,
+  bindings: Pick<Bindings, 'model' | 'modelUrl'>,
+  chain: { before?: WorkflowNode; systemMessage: string; after: WorkflowNode[] },
+): Record<string, unknown> {
+  const graph = new Graph();
+  const agent = node('AI Agent', `${LANGCHAIN}agent`, 3, {
+    promptType: 'define',
+    text: '={{ $json.body.q }}',
+    options: { systemMessage: chain.systemMessage },
+  });
+  const main = [...(chain.before ? [chain.before] : []), agent, ...chain.after];
+  graph.add(webhook(path), ...main);
+  main.forEach((next, i) => graph.link(main[i - 1]?.name ?? 'Webhook', next.name));
+  graph.add(model(bindings, 'Chat Model', MODEL), node('Calculator', `${LANGCHAIN}toolCalculator`, 1, {}));
+  graph.link('Chat Model', 'AI Agent', 'ai_languageModel');
+  graph.link('Calculator', 'AI Agent', 'ai_tool');
   return graph.build(path);
 }
 

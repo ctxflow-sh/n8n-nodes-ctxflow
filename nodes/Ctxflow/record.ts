@@ -16,6 +16,19 @@ import { Parameters } from './parameters';
 import { NO_CREDENTIAL, Server } from './send';
 import { buildTurn, type Turn } from './turn';
 import { asString } from './values';
+import { readWorkflowRun, STEPS_UNREADABLE, type WorkflowRun } from './workflow';
+
+/** The managed prompt of the options Prompt Name and Prompt Version. */
+function readPrompt(parameters: Parameters): { name: string; version?: number } | undefined {
+	const name = parameters.optionalText('options.promptName', 'Prompt Name');
+	if (name === '') return undefined;
+	const text = parameters.read('options.promptVersion');
+	const version = typeof text === 'string' && /^[1-9]\d*$/.test(text) ? Number(text) : undefined;
+	if (version === undefined && text !== '') {
+		parameters.warnings.push('Prompt Version is not a positive whole number: it is not sent');
+	}
+	return { name, version };
+}
 
 /** Whether the redaction policy of the workflow applies to this execution. */
 function isRedacted(context: IExecuteFunctions): boolean {
@@ -36,6 +49,7 @@ function recordTurn(
 	graph: CallGraph | undefined,
 	item: INodeExecutionData,
 	itemIndex: number,
+	workflowRun: WorkflowRun | undefined,
 ): Turn | undefined {
 	const parameters = new Parameters(context, itemIndex);
 	const agentName = agentNodeName(context, graph, parameters, itemIndex);
@@ -74,6 +88,8 @@ function recordTurn(
 			},
 			toolTypes: new Map(tools.map((tool) => [tool.name, tool.type])),
 			item: item.json,
+			workflowRun,
+			prompt: readPrompt(parameters),
 		},
 		() => graph && findAgentRun(context, graph, agentName, itemIndex),
 		notAnAgent(context, agentName),
@@ -90,11 +106,15 @@ export async function record(
 	const items = context.getInputData();
 	const output: INodeExecutionData[] = [];
 	const recorded: Array<{ turn: Turn; index: number }> = [];
+	const includeSteps =
+		new Parameters(context, 0).read('options.includeWorkflowSteps', false) === true;
+	const workflowRun = includeSteps ? readWorkflowRun(context, graph) : undefined;
 
 	for (let index = 0; index < items.length; index++) {
 		const item = items[index];
 		try {
-			const turn = recordTurn(context, graph, item, index);
+			const turn = recordTurn(context, graph, item, index, workflowRun);
+			if (turn && includeSteps && !workflowRun) turn.warnings.push(STEPS_UNREADABLE);
 			if (turn) recorded.push({ turn, index });
 			else output[index] = withResult(item, index, { sent: false, warning: DID_NOT_RUN });
 		} catch (error) {
@@ -102,9 +122,17 @@ export async function record(
 		}
 	}
 
-	const traces = recorded.map(({ turn }) => turn.spans.map(encodeSpan));
+	// The steps go once, with the turns of all the items.
+	const steps = recorded.length > 0 ? (workflowRun?.spans ?? []) : [];
+	const traces = [...steps, ...recorded.map(({ turn }) => turn.spans.map(encodeSpan))];
 	const server = traces.length > 0 ? await Server.open(context) : undefined;
-	const failures = server ? await server.send(traces) : traces.map(() => NO_CREDENTIAL);
+	const sent = server ? await server.send(traces) : traces.map(() => NO_CREDENTIAL);
+	const stepFailure = sent.slice(0, steps.length).find((failure) => failure !== undefined);
+	const failures = sent
+		.slice(steps.length)
+		.map(
+			(failure) => failure ?? (stepFailure && `The workflow steps were not sent: ${stepFailure}`),
+		);
 	recorded.forEach(({ turn, index }, position) => {
 		const failure = failures[position];
 		const warnings = failure === undefined ? turn.warnings : [failure, ...turn.warnings];
