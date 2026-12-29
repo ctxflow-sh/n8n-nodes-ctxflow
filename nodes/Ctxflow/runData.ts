@@ -194,6 +194,33 @@ export class RunData {
 		return Object.prototype.hasOwnProperty.call(this.nodes, node);
 	}
 
+	typeOf(node: string): string | undefined {
+		return asString(asRecord(this.workflowNodes[node]).type);
+	}
+
+	/** Every run of a node of the main flow, or `undefined` when a run cannot be read. */
+	mainRuns(): NodeRun[] | undefined {
+		const all = Object.keys(this.nodes).flatMap((node) => this.runs(node));
+		const readable = all.filter((run) => run !== undefined);
+		if (readable.length < all.length) return undefined;
+		return readable.filter((run) => run.mainOutputs.length > 0);
+	}
+
+	/** The node runs that a run of the main flow received data from. */
+	sources(run: NodeRun): Array<{ node: string; run: number }> {
+		const record = asRecord(asArray(this.nodes[run.node])[run.run]);
+		return asArray(record.source).flatMap((source) => {
+			const from = position(source, 0);
+			if (!from) return [];
+			if (!run.resumed) return [{ node: from.node, run: from.run }];
+			// n8n writes a wrong run here: it is the last one before the run or its first call.
+			const start = Math.min(run.order, ...this.calledBy(run).map((call) => call.order));
+			const before = this.runs(from.node).filter((entry) => entry && entry.order < start);
+			const last = before[before.length - 1];
+			return last ? [{ node: from.node, run: last.run }] : [];
+		});
+	}
+
 	/** The runs of a node by run index; `undefined` where a run cannot be read. */
 	runs(node: string): Array<NodeRun | undefined> {
 		let runs = this.cache.get(node);

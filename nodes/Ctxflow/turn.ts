@@ -21,6 +21,12 @@ export interface TurnOptions {
 	toolTypes: Map<string, string>;
 	/** The input item of the node; used when there is no run data. */
 	item: Record<string, unknown>;
+	/** Where the turn goes in the run of the workflow; without it, the turn has its own trace. */
+	workflowRun?: {
+		traceId: string;
+		/** The step of the agent run, or the run itself when the agent run is not known. */
+		parentOf(agentRun?: NodeRun): string;
+	};
 }
 
 /** The agent run that produced the item, with the item's place in it. */
@@ -62,6 +68,11 @@ const KNOWN_ERRORS = new Set([
 	'WorkflowOperationError',
 ]);
 
+/** The name of an error as it may leave n8n without its message. */
+export function errorType(name: string | undefined): string {
+	return name && KNOWN_ERRORS.has(name) ? name : 'Error';
+}
+
 function runError(error: RunError | undefined): Span['error'] {
 	return error && { type: error.name, message: error.message };
 }
@@ -96,10 +107,12 @@ function agentError(
 class TurnBuilder {
 	readonly spans: Span[] = [];
 	readonly warnings = new Set<string>();
-	readonly traceId = newTraceId();
+	readonly traceId: string;
 	private readonly visited = new Set<NodeRun>();
 
-	constructor(private readonly options: TurnOptions) {}
+	constructor(private readonly options: TurnOptions) {
+		this.traceId = options.workflowRun?.traceId ?? newTraceId();
+	}
 
 	/** Text of the user's workflow, only when it may leave n8n. */
 	private text(value: unknown): string | undefined {
@@ -108,7 +121,7 @@ class TurnBuilder {
 
 	private status(error: Span['error']): Span['error'] {
 		if (!error || this.options.sendText) return error;
-		return { type: error.type && KNOWN_ERRORS.has(error.type) ? error.type : 'Error' };
+		return { type: errorType(error.type) };
 	}
 
 	private add(span: Omit<Span, 'traceId'>): Span {
@@ -138,9 +151,10 @@ class TurnBuilder {
 	}
 
 	/** The root span, filled with what the parameters of the node say. */
-	private root(range: Range, error: Span['error']): Span {
+	private root(range: Range, error: Span['error'], agentRun?: NodeRun): Span {
 		const { options } = this;
-		const span = this.agentSpan(options.agentName, range);
+		const parentSpanId = options.workflowRun?.parentOf(agentRun);
+		const span = this.agentSpan(options.agentName, range, parentSpanId);
 		Object.assign(span.attributes, {
 			'ctxflow.conversation.id': options.conversationId,
 			'ctxflow.end_user.id': options.endUserId,
@@ -293,7 +307,7 @@ class TurnBuilder {
 	fromRunData(agent: AgentRun): Turn {
 		const { graph, run, itemCount, itemIndex } = agent;
 		const analysis = graph.analyze(run);
-		const root = this.root(analysis.range, agentError(agent, this.options.item));
+		const root = this.root(analysis.range, agentError(agent, this.options.item), run);
 		// Says by itself why model calls are missing.
 		if (analysis.unattributed) {
 			this.warnings.add(

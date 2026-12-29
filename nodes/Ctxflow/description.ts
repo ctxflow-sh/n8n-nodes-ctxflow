@@ -1,6 +1,7 @@
 import type { INodeProperties } from 'n8n-workflow';
 
 const forTurn = { show: { resource: ['turn'] } };
+const forWorkflow = { show: { resource: ['workflow'] } };
 const forRecordTurn = { show: { resource: ['turn'], operation: ['record'] } };
 const forLinkTurn = { show: { resource: ['turn'], operation: ['link'] } };
 
@@ -18,7 +19,10 @@ export const properties: INodeProperties[] = [
 		name: 'resource',
 		type: 'options',
 		noDataExpression: true,
-		options: [{ name: 'Turn', value: 'turn' }],
+		options: [
+			{ name: 'Turn', value: 'turn' },
+			{ name: 'Workflow', value: 'workflow' },
+		],
 		default: 'turn',
 	},
 	{
@@ -42,6 +46,30 @@ export const properties: INodeProperties[] = [
 			},
 		],
 		default: 'record',
+	},
+	{
+		displayName: 'Operation',
+		name: 'operation',
+		type: 'options',
+		noDataExpression: true,
+		displayOptions: forWorkflow,
+		options: [
+			{
+				name: 'Record',
+				value: 'record',
+				action: 'Record a workflow run',
+				description: 'Send the nodes that ran as the steps of a pipeline run',
+			},
+		],
+		default: 'record',
+	},
+	{
+		displayName:
+			'Put this node at the end of the workflow. Nodes that run after it are not recorded.',
+		name: 'workflowNotice',
+		type: 'notice',
+		default: '',
+		displayOptions: forWorkflow,
 	},
 	{
 		displayName: 'AI Agent Node',
@@ -102,6 +130,14 @@ export const properties: INodeProperties[] = [
 					'Metadata field of the retrieved documents that holds the ID of the source document',
 			},
 			endUserId,
+			{
+				displayName: 'Include Workflow Steps',
+				name: 'includeWorkflowSteps',
+				type: 'boolean',
+				default: false,
+				description:
+					'Whether to also send the nodes that ran, as the steps of a pipeline run that holds the turns. If one execution handles several customers, set End User ID for all of them or for none.',
+			},
 			{
 				displayName: 'Send Text',
 				name: 'sendText',

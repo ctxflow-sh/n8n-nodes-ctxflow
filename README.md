@@ -2,7 +2,8 @@
 
 An [n8n](https://n8n.io) community node for [ctxflow](https://ctxflow.sh). Put the **ctxflow** node
 after an AI Agent and see each question and answer in ctxflow as a turn of a conversation, with the
-model calls and their tokens, the tool calls and the retrieved documents.
+model calls and their tokens, the tool calls and the retrieved documents. Put it at the end of a
+workflow and see each execution as a pipeline run, with one step for each node that ran.
 
 The node has two operations for a turn:
 
@@ -34,15 +35,16 @@ n8n tests the credential when you save it.
 
 Connect the node after the AI Agent: resource **Turn**, operation **Record**.
 
-| Parameter         | Value                                                                            |
-| ----------------- | -------------------------------------------------------------------------------- |
-| AI Agent Node     | Name of the AI Agent node. The default is the previous node                      |
-| Question          | Text of the user                                                                 |
-| Answer            | Text of the agent. The default is `{{ $json.output }}`                           |
-| Conversation ID   | Turns with the same ID are one conversation                                      |
-| End User ID       | Option. ID of the person who asked                                               |
-| Document ID Field | Option. Metadata field of the retrieved documents with the ID of the source      |
-| Send Text         | Option, on by default. When off, no text of the questions and answers leaves n8n |
+| Parameter              | Value                                                                            |
+| ---------------------- | -------------------------------------------------------------------------------- |
+| AI Agent Node          | Name of the AI Agent node. The default is the previous node                      |
+| Question               | Text of the user                                                                 |
+| Answer                 | Text of the agent. The default is `{{ $json.output }}`                           |
+| Conversation ID        | Turns with the same ID are one conversation                                      |
+| End User ID            | Option. ID of the person who asked                                               |
+| Document ID Field      | Option. Metadata field of the retrieved documents with the ID of the source      |
+| Include Workflow Steps | Option, off by default. See [Workflow steps](#workflow-steps)                    |
+| Send Text              | Option, on by default. When off, no text of the questions and answers leaves n8n |
 
 Usual expressions for **Question** and **Conversation ID**:
 
@@ -112,6 +114,39 @@ answer to the turn. Give at least one of the two IDs.
   execution, also to turns that have no link: those of agents without a ctxflow node, and of items
   that do not reach it or cannot be linked. Do not link only some customers of one execution.
 
+### Workflow steps
+
+To see one execution of a workflow in ctxflow as a pipeline run:
+
+- For a workflow with or without an AI Agent, add the node at its end: resource **Workflow**,
+  operation **Record**. It has no fields to fill.
+- For a workflow with an AI Agent that already has **Turn > Record**, turn on its option **Include
+  Workflow Steps**. The run holds the turns, each one inside the step of its AI Agent.
+
+The run has the name of the workflow and one step for each node that ran, with its name, its times,
+whether it failed and which steps it got data from. Models, memory, tools and ctxflow nodes are not
+steps. One execution of the ctxflow node gives one run, however many items it receives. **Workflow >
+Record** passes each item on unchanged and adds `ctxflow`, with the ids of the run.
+
+A step has the status that n8n records for the node, and ctxflow shows a run with a failed step as
+failed, also when the workflow went on. With **On Error** set to continue, n8n records many
+nodes, such as **Code**, **HTTP Request** and **Edit Fields**, as successful and puts the error in
+the items: their steps are not failed, as in the n8n editor. **Stop and Error** is recorded as
+failed.
+
+**Example.** `Webhook > HTTP Request > IF > (Edit Fields | Slack) > ctxflow`, with **Workflow >
+Record**, gives a run with four steps: the branch that did not run is not in it.
+
+In a loop, each execution of the node sends the steps that are new since the last one that ctxflow
+accepted. The run is complete after the last execution of the node.
+
+With **Include Workflow Steps**, all the turns of an execution are in one trace. When only one user ID
+is in it, ctxflow shows that user on every turn of the execution. If one execution handles several
+customers, set **End User ID** for all of them or for none.
+
+The names of the workflow and its nodes are sent also when the workflow redacts its execution data. A
+disabled node counts as a step, because n8n records it.
+
 ## Example workflow
 
 Copy this JSON and paste it on an empty n8n canvas. Then add your model and ctxflow credentials.
@@ -175,9 +210,15 @@ To record the turns of agents that fail, set **On Error** of the AI Agent to **C
 
 ## What is sent
 
-This section is about **Record**. [Link to Trace](#link-to-trace) sends only the IDs.
+This section is about **Turn > Record** and the workflow steps. [Link to Trace](#link-to-trace)
+sends only the IDs.
 
-One trace for each item, to `<Server URL>/v1/traces` (OTLP/JSON):
+For the workflow steps: the workflow ID and name, the execution ID and, for each step, the node name,
+start and end time, whether it failed, the type of the error and the steps it got data from. Never
+the data of the items, the parameters of the nodes or the error messages, whatever **Send Text**
+says.
+
+One trace for each item (with the workflow steps, one trace for each execution), to `<Server URL>/v1/traces` (OTLP/JSON):
 
 | Part          | Data                                                                                                     |
 | ------------- | -------------------------------------------------------------------------------------------------------- |
@@ -198,9 +239,16 @@ setting of the workflow applies to the execution.
 
 ## Limits
 
-The limits about model calls, tool calls, documents and text are those of **Record**.
+The limits about model calls, tool calls, documents and text are those of **Turn > Record**.
 
 - Tested with n8n 2.50 and 3.7.
+- Workflow steps: nodes that run after the ctxflow node are not seen, and a workflow that stops on an
+  error before the node sends nothing. Put the node at the end.
+- Workflow steps: do not use them together with the OpenTelemetry export of n8n for the same
+  workflow, or each step is in ctxflow twice.
+- Workflow steps: with several ctxflow nodes in one execution, each one sends the whole run so far.
+  ctxflow keeps one copy of each step.
+- Workflow steps: ctxflow shows the first 2000 steps of a run.
 - The node reads the run data of the execution, which n8n does not document. If a version of n8n
   changes it, the turn is still sent with question, answer, conversation and user, and `warning` says
   what is missing.
