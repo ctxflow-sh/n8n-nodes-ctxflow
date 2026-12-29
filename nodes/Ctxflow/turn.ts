@@ -80,7 +80,7 @@ function runError(error: RunError | undefined): Span['error'] {
 }
 
 /** The error of an item that an agent let go on: through its error output, or without an answer. */
-function itemError(json: Record<string, unknown>, fromErrorOutput = false): Span['error'] {
+function errorOfItem(json: Record<string, unknown>, fromErrorOutput = false): Span['error'] {
 	const error = json.error ?? undefined;
 	if (!fromErrorOutput && (error === undefined || json.output !== undefined)) return undefined;
 	return { type: 'Error', message: asString(error) ?? asString(asRecord(error).message) };
@@ -95,13 +95,13 @@ function agentError(
 	input: Record<string, unknown>,
 ): Span['error'] {
 	if (run.error) return runError(run.error);
-	if (itemCount > 1 && itemIndex === undefined) return itemError(input);
+	if (itemCount > 1 && itemIndex === undefined) return errorOfItem(input);
 	for (const [output, items] of run.mainOutputs.entries()) {
 		const item = items
 			.map(asRecord)
 			.find((entry) => itemCount === 1 || asNumber(asRecord(entry.pairedItem).item) === itemIndex);
 		// The first output of an agent is its answer; another one is its error output.
-		if (item) return itemError(asRecord(item.json), output > 0);
+		if (item) return errorOfItem(asRecord(item.json), output > 0);
 	}
 	return undefined;
 }
@@ -247,7 +247,7 @@ class TurnBuilder {
 	): void {
 		const subAgent = AGENT_TOOL_TYPE.test(this.options.toolTypes.get(run.node) ?? '');
 		const outputs = run.output.map((item) => asRecord(item).json);
-		const error = runError(run.error) ?? (subAgent ? itemError(asRecord(outputs[0])) : undefined);
+		const error = runError(run.error) ?? (subAgent ? errorOfItem(asRecord(outputs[0])) : undefined);
 		const result = toolResult(outputs);
 		const { range } = graph.analyze(run);
 		const span = this.toolSpan(
@@ -348,7 +348,7 @@ class TurnBuilder {
 	fromItem(warning?: string): Turn {
 		const now = Date.now();
 		const range = { startMs: now, endMs: now };
-		const root = this.root(range, itemError(this.options.item));
+		const root = this.root(range, errorOfItem(this.options.item));
 		if (warning !== undefined) {
 			this.warnings.add(warning);
 			return this.finish(root);

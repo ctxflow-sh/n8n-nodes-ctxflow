@@ -7,9 +7,8 @@ import {
 } from 'n8n-workflow';
 
 import { apiError, failedWithError, itemError, type ItemError, withResult } from './items';
-import { Parameters } from './parameters';
 import { NO_CREDENTIAL, Server } from './send';
-import { asArray, asNumber, asRecord, asString } from './values';
+import { asArray, asNumber, asRecord, asString, asText } from './values';
 
 /** The most that ctxflow takes in one request. */
 const BATCH_SIZE = 100;
@@ -31,10 +30,11 @@ function required(context: IExecuteFunctions, index: number, value: string, labe
 }
 
 function readScore(context: IExecuteFunctions, index: number): Score {
-	const parameters = new Parameters(context, index);
-	const traceId = required(context, index, parameters.text('traceId'), 'Trace ID');
-	const field = required(context, index, parameters.text('scoreField'), 'Score Field');
-	const valueType = parameters.text('valueType');
+	// An expression that fails must fail the item: without its Span ID, a score goes to the whole trace.
+	const text = (name: string) => asText(context.getNodeParameter(name, index, ''));
+	const traceId = required(context, index, text('traceId'), 'Trace ID');
+	const field = required(context, index, text('scoreField'), 'Score Field');
+	const valueType = text('valueType');
 	const valueField = VALUE_TYPES.get(valueType);
 	if (valueField === undefined) {
 		throw new NodeOperationError(context.getNode(), 'Value Type is not number, like or text', {
@@ -43,7 +43,7 @@ function readScore(context: IExecuteFunctions, index: number): Score {
 	}
 	// As it is: ctxflow refuses a value of the wrong kind.
 	const value = context.getNodeParameter(valueField, index);
-	const optional = (name: string) => parameters.text(name) || undefined;
+	const optional = (name: string) => text(name) || undefined;
 	return {
 		index,
 		entry: {

@@ -145,7 +145,8 @@ accepted. The run is complete after the last execution of the node.
 
 With **Include Workflow Steps**, all the turns of an execution are in one trace. When only one user ID
 is in it, ctxflow shows that user on every turn of the execution. If one execution handles several
-customers, set **End User ID** for all of them or for none.
+customers, set **End User ID** for all of them or for none. Each turn of the execution also shows
+the scores of the others: leave the option off if you score the turns of several customers.
 
 The names of the workflow and its nodes are sent also when the workflow redacts its execution data. A
 disabled node counts as a step, because n8n records it.

@@ -1,4 +1,4 @@
-/** What both operations do with the items: the agent run behind each, and what they give back. */
+/** What the operations do with the items: the agent run behind each, and what they give back. */
 import {
 	NodeApiError,
 	NodeOperationError,
