@@ -83,6 +83,7 @@ function agentRunOf(
 	if (other !== undefined) return other;
 	try {
 		const agent = graph && findAgentRun(context, graph, agentName, itemIndex);
+		if (typeof agent === 'string') return agent;
 		if (agent) return { run: agent.run, range: linkRange(agent.graph, agent.run) };
 	} catch {
 		// The run data has a shape that cannot be read.

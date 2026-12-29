@@ -209,6 +209,19 @@ The limits about model calls, tool calls, documents and text are those of **Reco
   to an output that is not the first one, such as the loop output of **Loop Over Items**. There,
   `$('Node').item` gives nothing. Use for example
   `{{ $('Loop Over Items').first(1, $runIndex).json.question }}`.
+- A turn has model calls, tools and times only when the node is certain which run of the AI Agent
+  its item comes from. The links that n8n keeps between items are not always true, so the node
+  trusts only these ways from the agent to the ctxflow node:
+  - The ctxflow node is right after the AI Agent.
+  - Each node between them is **Edit Fields**, **IF** (version 2 or later), **Switch** (version 2 or
+    later), **Filter**, **Sort**, **Limit**, **No Operation** or **Loop Over Items**, also through its
+    **done** output.
+  - Any other node between them received exactly one item in that run, from one node. For example, a
+    **Code** node or a second agent inside a loop that processes one item at a time.
+- In all other cases the turn is sent with question, answer, conversation and user, but without
+  model calls, tools and times, and `warning` says so. For example: a **Code** node, an **HTTP
+  Request** or a sub-workflow that received several items, or a **Merge** with several inputs. Put
+  the ctxflow node right after the AI Agent, inside the loop if there is one.
 - With a **Model Selector**, the model calls are sent when the selector is connected to one AI Agent
   that has run once so far in the execution. In a loop, they are sent only for the first iteration.
   When they are not sent, `warning` says so.

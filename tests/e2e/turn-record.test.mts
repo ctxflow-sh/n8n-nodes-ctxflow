@@ -91,6 +91,118 @@ function sentModelCalls(spans: OtlpSpan[]): OtlpSpan[] {
     .sort((a, b) => Number(nanos(a).start - nanos(b).start));
 }
 
+/** What ctxflow shows and what was sent for the turn of one item of a loop. */
+interface ItemTurn {
+  tag: number;
+  full: FullTurn;
+  spans: OtlpSpan[];
+  warning: string | undefined;
+  /** An answer that ctxflow does not show as the item has it; every test asserts none. */
+  answer: string[];
+}
+
+interface Asked {
+  tag: number;
+  q: string;
+  conversationId: string;
+  /** The model refuses after the tools: the item has no answer. */
+  fails?: boolean;
+}
+
+/**
+ * The turn of one item. It fails unless the item was sent and ctxflow shows one turn with
+ * its question, so that what is checked next cannot pass because nothing was sent. A wrong
+ * answer is reported with the rest of what is wrong in the turn, to show all of it at once.
+ */
+async function itemTurn(out: Item[], { tag, q, conversationId, fails }: Asked): Promise<ItemTurn> {
+  const { conversation: found, turns } = await suite.ctxflow.turns(conversationId, 1);
+  assert.equal(found.turnCount, 1, `turns of the conversation of #${tag}`);
+  const full = only(turns, `turn of #${tag}`);
+  const item = only(out.filter((i) => i.ctxflow.traceId === full.turn.traceId), `item of #${tag}`);
+  assert.equal(item.ctxflow.sent, true, `item #${tag}: ${item.ctxflow.warning}`);
+  assert.equal(item.output, fails ? undefined : answerOf(tag), `item of #${tag}`);
+  assert.equal(full.text.prompt.text, q, `question of #${tag}`);
+  const expected = fails ? null : answerOf(tag);
+  const answer =
+    full.text.answer.text === expected
+      ? []
+      : [`turn #${tag} shows the answer ${String(full.text.answer.text)}, not ${String(expected)}`];
+  const spans = suite.proxy.spansOf(item.ctxflow.traceId);
+  assert.ok(spans.some((s) => !s.parentSpanId), `the turn of #${tag} was sent`);
+  return { tag, full, spans, warning: item.ctxflow.warning, answer };
+}
+
+/** Run a loop of items, each with its own conversation and texts, and read the turn of each. */
+async function itemTurns(
+  path: string,
+  inputs: (Omit<Asked, 'conversationId'> & Record<string, unknown>)[],
+): Promise<ItemTurn[]> {
+  const items = inputs.map((input) => ({ ...input, conversationId: conversation() }));
+  const out = await run(path, { items });
+  assert.equal(out.length, items.length);
+  return Promise.all(items.map((asked) => itemTurn(out, asked)));
+}
+
+/** The tool calls of a turn as ctxflow shows them: their arguments and results. */
+function shownToolTexts(full: FullTurn): string[] {
+  return full.turn.toolCalls.map((call) => {
+    const text = full.text.toolCalls.find((c) => c.toolCallId === call.id);
+    return `${text?.input.text ?? ''} ${text?.output.text ?? ''}`;
+  });
+}
+
+/** What a turn holds of the items with the other tags, as sent and as ctxflow shows it. */
+function foreignData({ tag, full, spans }: ItemTurn, tags: number[]): string[] {
+  const wrong: string[] = [];
+  const usage = usageOf(MODEL, tag);
+  const ownTokens = [usage.tools.input, usage.answer.input];
+  const sent = JSON.stringify(spans);
+  for (const other of tags.filter((t) => t !== tag)) {
+    for (const [what, text] of [
+      ['tool argument', `${other}+${CALCULATOR_OFFSET}`],
+      ['tool result', `${CALCULATOR_OFFSET + other}`],
+      ['question or answer', `#${other}`],
+    ] as const) {
+      if (sent.includes(text)) wrong.push(`turn #${tag} was sent with a ${what} of #${other}`);
+      if (shownToolTexts(full).some((shown) => shown.includes(text))) {
+        wrong.push(`turn #${tag} shows a ${what} of #${other}`);
+      }
+    }
+  }
+  for (const call of sentModelCalls(spans)) {
+    // A refused call has no tokens.
+    const tokens = attribute(call, 'ctxflow.llm.tokens.input');
+    if (tokens !== undefined && !ownTokens.includes(Number(tokens))) {
+      wrong.push(`turn #${tag} was sent with a model call of ${String(tokens)} input tokens, not its own`);
+    }
+  }
+  const shown = full.turn.tokensIn ?? 0;
+  if (![0, ...ownTokens, usage.tools.input + usage.answer.input].includes(shown)) {
+    wrong.push(`turn #${tag} shows ${shown} input tokens, not its own`);
+  }
+  return wrong;
+}
+
+/**
+ * What a turn takes from an agent run although ctxflow cannot tell which run its item comes
+ * from: it must have no model call, tool or status of any run, and a warning that says what to do.
+ */
+function uncertainTurn({ tag, full, spans, warning }: ItemTurn): string[] {
+  const wrong: string[] = [];
+  const calls = spans.filter((s) => s.parentSpanId);
+  if (calls.length > 0) {
+    wrong.push(`turn #${tag} was sent with ${calls.map((s) => s.name).join(', ')}`);
+  }
+  if (full.turn.toolCalls.length > 0) wrong.push(`turn #${tag} shows ${full.turn.toolCalls.length} tool calls`);
+  if (spans.some((s) => s.status?.code === 2)) wrong.push(`turn #${tag} was sent with an error status`);
+  if (full.turn.status === 'error') wrong.push(`turn #${tag} shows status error`);
+  if (!warning) wrong.push(`turn #${tag} has no warning`);
+  else if (!/\brun\b/i.test(warning) || !/after/i.test(warning)) {
+    wrong.push(`turn #${tag}: the warning does not say what to do: ${warning}`);
+  }
+  return wrong;
+}
+
 /** The attribute names of the table of the spec, per kind of span. */
 const AGENT_ATTRIBUTES = [
   'ctxflow.agent.operation',
@@ -320,6 +432,122 @@ describe('Turn > Record', () => {
       assert.equal(line.tokensIn, usage.input);
       assert.equal(line.tokensOut, usage.output);
     }
+  });
+
+  test('AC-14 ctxflow after the loop: no turn holds the calls or tokens of another item', async () => {
+    const tags = [61, 72, 83];
+    const turns = await itemTurns('done', tags.map((tag) => ({ tag, q: question(tag) })));
+    const wrong: string[] = turns.flatMap((turn) => turn.answer);
+    for (const turn of turns) {
+      const { tag, full, spans, warning } = turn;
+      wrong.push(...foreignData(turn, tags));
+      // The way through "done" is certain: everything of the item is there.
+      const usage = usageOf(MODEL, tag);
+      const calls = sentModelCalls(spans).length;
+      if (calls !== 2 || chats(full).length !== 2) wrong.push(`turn #${tag} has ${calls} of its 2 model calls`);
+      const tools = spans.filter((s) => s.name.startsWith('execute_tool ')).length;
+      if (tools !== 1 || full.turn.toolCalls.length !== 1) wrong.push(`turn #${tag} has ${tools} of its 1 tool call`);
+      if (!shownToolTexts(full).some((shown) => shown.includes(`${CALCULATOR_OFFSET + tag}`))) {
+        wrong.push(`turn #${tag} does not show the result of its tool call`);
+      }
+      if (full.turn.tokensIn !== usage.tools.input + usage.answer.input) {
+        wrong.push(`turn #${tag} shows ${full.turn.tokensIn} input tokens`);
+      }
+      if (full.turn.status !== 'ok') wrong.push(`turn #${tag} shows status ${full.turn.status}`);
+      if (warning !== undefined) wrong.push(`turn #${tag} has a warning: ${warning}`);
+    }
+    assert.deepEqual(wrong, []);
+  });
+
+  test('AC-15 older agent in a loop: each turn has only its own tool calls', async () => {
+    const lookups = suite.model.lookups.length;
+    const inputs = [
+      { tag: 14, q: `${question(14)} twice`, calls: 2 },
+      { tag: 25, q: question(25), calls: 1 },
+    ];
+    const turns = await itemTurns('older', inputs);
+    // The tool ran twice for the first item and once for the second.
+    assert.deepEqual(
+      suite.model.lookups.slice(lookups).map((url) => /SENTINEL-TOOL-ARG-\d-item-\d+/.exec(url)?.[0]),
+      ['SENTINEL-TOOL-ARG-0-item-14', 'SENTINEL-TOOL-ARG-1-item-14', 'SENTINEL-TOOL-ARG-0-item-25'],
+    );
+    const wrong: string[] = turns.flatMap((turn) => turn.answer);
+    for (const { tag, full, spans, warning } of turns) {
+      const expected = only(inputs.filter((i) => i.tag === tag), 'input').calls;
+      const sent = spans
+        .filter((s) => s.name.startsWith('execute_tool '))
+        .map((s) => `${String(attribute(s, 'input.value'))} ${String(attribute(s, 'output.value'))}`);
+      for (const [where, calls] of [['sent', sent], ['shown', shownToolTexts(full)]] as const) {
+        for (const call of calls) {
+          const items = [...call.matchAll(/SENTINEL-TOOL-ARG-\d-item-(\d+)/g)].map((m) => Number(m[1]));
+          if (items.length === 0 || items.some((item) => item !== tag)) {
+            wrong.push(`turn #${tag}, ${where}: a tool call that is not its own: ${call}`);
+          }
+        }
+        if (calls.length > expected) wrong.push(`turn #${tag}, ${where}: ${calls.length} calls, ${expected} made`);
+        if (calls.length < expected && !warning) {
+          wrong.push(`turn #${tag}, ${where}: ${calls.length} of ${expected} calls and no warning`);
+        }
+      }
+    }
+    assert.deepEqual(wrong, []);
+  });
+
+  test('AC-16 a new object after an agent run of three items takes nothing of the run', async () => {
+    const id = () => ({ conversationId: conversation() });
+    // n8n links the one new object by position, to the first item: that one fails after its tool.
+    const items = [
+      { tag: 16, q: `${question(16)} explodes`, ...id() },
+      { tag: 27, q: question(27), ...id() },
+      { tag: 38, q: question(38), ...id() },
+    ];
+    const chatsBefore = suite.model.chats.length;
+    const out = await run('lastonly', { items });
+    // Every item of the agent run asked for its tool and called the model again.
+    assert.equal(suite.model.chats.length - chatsBefore, 6);
+    assert.equal(out.length, 1);
+    const turn = await itemTurn(out, items[2] as Asked);
+    for (const other of items.slice(0, 2)) {
+      assert.equal(await suite.ctxflow.findConversation(other.conversationId), undefined);
+    }
+    const tags = items.map((i) => i.tag);
+    assert.deepEqual([...turn.answer, ...foreignData(turn, tags), ...uncertainTurn(turn)], []);
+  });
+
+  test('AC-17 an item that skips the agent in a loop takes nothing of the customer before', async () => {
+    const tags = [17, 28];
+    const [first, second] = (await itemTurns('skipped', [
+      { tag: 17, q: `${question(17)} explodes`, fails: true, skip: false },
+      { tag: 28, q: question(28), skip: true, reply: answerOf(28) },
+    ])) as [ItemTurn, ItemTurn];
+    // The first customer went through the agent: its turn has its calls and its failure.
+    assert.equal(chats(first.full).length, 2);
+    assert.equal(first.full.turn.tokensIn, usageOf(MODEL, 17).tools.input);
+    assert.equal(first.full.turn.status, 'error');
+    assertCalculator(first.full, 17);
+    assert.deepEqual(
+      [
+        ...first.answer,
+        ...second.answer,
+        ...foreignData(first, tags),
+        ...foreignData(second, tags),
+        ...uncertainTurn(second),
+      ],
+      [],
+    );
+  });
+
+  test('AC-18 new objects in another order after "done" take nothing of any run', async () => {
+    const tags = [18, 29, 39];
+    const turns = await itemTurns('reordered', [
+      { tag: 18, q: `${question(18)} explodes`, fails: true },
+      { tag: 29, q: question(29) },
+      { tag: 39, q: question(39) },
+    ]);
+    assert.deepEqual(
+      turns.flatMap((turn) => [...turn.answer, ...foreignData(turn, tags), ...uncertainTurn(turn)]),
+      [],
+    );
   });
 
   test('AC-5 two items in one agent run: own question and tools, no model calls, a warning', async () => {

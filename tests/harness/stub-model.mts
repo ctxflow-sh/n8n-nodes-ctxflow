@@ -4,6 +4,7 @@
  * A tag `#<n>` in the last user message marks an item: tool arguments, answer and token
  * counts depend on it, so that each turn can be told apart in ctxflow.
  * A message with `boom` is refused. With `twice` the tools are called in two rounds.
+ * With `explodes` the tools are asked for and the call after them is refused.
  */
 import type { ServerResponse } from 'node:http';
 import { listen, readBody, type LocalServer } from './http.mts';
@@ -57,7 +58,7 @@ function textOf(message: ChatMessage | undefined): string {
 
 function argumentsOf(tool: string, tag: number, round: number): string {
   // An argument called `tool`, which must not be taken for the name of the tool.
-  if (/lookup/i.test(tool)) return JSON.stringify({ tool: `SENTINEL-TOOL-ARG-${round}` });
+  if (/lookup/i.test(tool)) return JSON.stringify({ tool: `SENTINEL-TOOL-ARG-${round}-item-${tag}` });
   if (/calculator/i.test(tool)) return JSON.stringify({ input: `${tag}+${CALCULATOR_OFFSET}` });
   if (/researcher/i.test(tool)) return JSON.stringify({ input: `research #${tag + 1000}` });
   return JSON.stringify({ input: `SENTINEL-ARGS warranty #${tag}` });
@@ -70,18 +71,18 @@ function send(response: ServerResponse, status: number, body: unknown): void {
 
 function chat(request: ChatRequest, response: ServerResponse): void {
   const messages = request.messages ?? [];
-  if (JSON.stringify(messages).includes('boom')) {
-    send(response, 400, {
-      error: { message: 'model refused SENTINEL-ERROR', type: 'invalid_request_error' },
-    });
-    return;
-  }
   const lastUser = textOf(messages.findLast((message) => message.role === 'user'));
   const tag = Number(/#(\d+)/.exec(lastUser)?.[1] ?? 0);
   const tools = (request.tools ?? []).map((tool) => tool.function.name);
   const lastUserAt = messages.findLastIndex((message) => message.role === 'user');
   const round = messages.slice(lastUserAt + 1).filter((message) => message.role === 'tool').length;
   const rounds = lastUser.includes('twice') ? 2 : 1;
+  if (JSON.stringify(messages).includes('boom') || (lastUser.includes('explodes') && round > 0)) {
+    send(response, 400, {
+      error: { message: 'model refused SENTINEL-ERROR', type: 'invalid_request_error' },
+    });
+    return;
+  }
   const callTools = tools.length > 0 && round < rounds;
   const usage = usageOf(request.model, tag)[callTools ? 'tools' : 'answer'];
   const message = callTools
@@ -151,7 +152,9 @@ export async function startStubModel(): Promise<StubModel> {
     if (request.method === 'GET') {
       if (request.url?.includes('/lookup')) {
         lookups.push(request.url);
-        send(response, 200, { found: true });
+        // The result repeats the argument, so that each call has its own.
+        const asked = new URL(request.url, 'http://stub').searchParams.get('q');
+        send(response, 200, { found: asked });
         return;
       }
       send(response, 200, {

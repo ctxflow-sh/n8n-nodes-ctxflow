@@ -359,16 +359,18 @@ class TurnBuilder {
 
 /**
  * The turn from the agent run that `findAgentRun` gives. When there is none, or reading the run data
- * fails, the turn has what the node itself knows. With `notAnAgent`, nothing is looked for.
+ * fails, the turn has what the node itself knows; a text instead of a run is the warning that says
+ * why. With `notAnAgent`, nothing is looked for.
  */
 export function buildTurn(
 	options: TurnOptions,
-	findAgentRun: () => AgentRun | undefined,
+	findAgentRun: () => AgentRun | string | undefined,
 	notAnAgent?: string,
 ): Turn {
 	if (notAnAgent !== undefined) return new TurnBuilder(options).fromItem(notAnAgent);
 	try {
 		const agent = findAgentRun();
+		if (typeof agent === 'string') return new TurnBuilder(options).fromItem(agent);
 		if (agent) return new TurnBuilder(options).fromRunData(agent);
 	} catch {
 		// The run data has a shape or content that cannot be read; the turn is sent without it.

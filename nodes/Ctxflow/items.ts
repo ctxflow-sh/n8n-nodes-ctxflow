@@ -42,26 +42,26 @@ export function agentNodeName(
 	return graph && !graph.data.has(name) ? undefined : name;
 }
 
+const UNCERTAIN_RUN =
+	'ctxflow cannot tell which run of the AI Agent this item comes from: model calls, tools and times are not sent. Put the ctxflow node right after the AI Agent (inside the loop, if there is one)';
+
 /**
- * The agent run that produced the item: the previous node run when the agent is directly before,
- * else the last run of the agent node. `undefined` when the run data cannot tell.
+ * The agent run that the item comes from, or the warning that it cannot be told. `undefined` when
+ * the run cannot be read.
  */
 export function findAgentRun(
 	context: IExecuteFunctions,
 	graph: CallGraph,
 	agentName: string,
 	itemIndex: number,
-): AgentRun | undefined {
-	const source = context.getInputSourceData();
-	const runs = graph.data.runs(agentName);
-	const run =
-		runs[source.previousNode === agentName ? (source.previousNodeRun ?? 0) : runs.length - 1];
+): AgentRun | string | undefined {
+	const origin = graph.data.origin(context.getInputSourceData(), itemIndex, agentName);
+	if (!origin) return UNCERTAIN_RUN;
+	const run = graph.data.runs(agentName)[origin.run];
 	if (!run) return undefined;
 	// An agent gives one item, on one of its outputs, for each item it received.
 	const itemCount = run.mainOutputs.reduce((count, items) => count + items.length, 0);
-	const index =
-		itemCount > 1 ? graph.data.agentItemIndex(source, itemIndex, run) : /* the only item */ 0;
-	return { graph, run, itemCount, itemIndex: index };
+	return { graph, run, itemCount, itemIndex: itemCount > 1 ? origin.item : 0 };
 }
 
 /** The input item, unchanged, with what happened to it. */
