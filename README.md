@@ -140,6 +140,13 @@ Record**, gives a run with four steps: the branch that did not run is not in it.
 In a loop, each execution of the node sends the steps that are new since the last one that ctxflow
 accepted. The run is complete after the last execution of the node.
 
+With **Include Workflow Steps**, all the turns of an execution are in one trace. When only one user ID
+is in it, ctxflow shows that user on every turn of the execution. If one execution handles several
+customers, set **End User ID** for all of them or for none.
+
+The names of the workflow and its nodes are sent also when the workflow redacts its execution data. A
+disabled node counts as a step, because n8n records it.
+
 ## Example workflow
 
 Copy this JSON and paste it on an empty n8n canvas. Then add your model and ctxflow credentials.

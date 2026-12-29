@@ -136,7 +136,7 @@ export const properties: INodeProperties[] = [
 				type: 'boolean',
 				default: false,
 				description:
-					'Whether to also send the nodes that ran, as the steps of a pipeline run that holds the turns',
+					'Whether to also send the nodes that ran, as the steps of a pipeline run that holds the turns. If one execution handles several customers, set End User ID for all of them or for none.',
 			},
 			{
 				displayName: 'Send Text',
