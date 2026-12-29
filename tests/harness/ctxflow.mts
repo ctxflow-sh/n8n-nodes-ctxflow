@@ -1,4 +1,6 @@
 /** Readers of the public API of ctxflow, with bounded waits. */
+import type { Score } from './ctxflow-admin.mts';
+import type { OtlpSpan } from './proxy.mts';
 import { setTimeout as sleep } from 'node:timers/promises';
 import type { CtxflowConfig } from './config.mts';
 
@@ -68,7 +70,13 @@ export interface TurnText {
   toolCalls: { toolCallId: string; input: Text; output: Text }[];
 }
 
+export interface TurnDetail {
+  prompts: { name: string; version: number | null }[];
+  scores: Score[];
+}
+
 export interface TraceSpan {
+  ledgerSeq: number;
   spanId: string;
   parentSpanId: string | null;
   name: string;
@@ -158,6 +166,11 @@ export function ctxflowReader(config: CtxflowConfig) {
 
   return {
     findConversation,
+    turnDetail: (turnRef: string) =>
+      get<TurnDetail>(`/turns/${turnRef}`),
+    /** A span as ctxflow stored it. */
+    storedSpan: async (ledgerSeq: number) =>
+      (await get<{ payload: { span: OtlpSpan } }>(`/ledger/events/${ledgerSeq}`)).payload.span,
     pipelineRun: (runRef: string) => get<PipelineRun>(`/pipelines/${encodeURIComponent(runRef)}`),
     pipelineGraph: (runRef: string) =>
       get<PipelineGraph>(`/pipelines/${encodeURIComponent(runRef)}/graph`),

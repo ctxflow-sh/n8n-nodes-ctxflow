@@ -21,6 +21,8 @@ export interface N8n {
   createCredential(name: string, type: string, data: Record<string, unknown>): Promise<Reference>;
   /** Create and activate a workflow. Gives its id. */
   createWorkflow(workflow: Record<string, unknown>): Promise<string>;
+  /** The newest execution of the workflow, once it has finished. */
+  lastExecution(workflowId: string): Promise<Execution>;
   /** Call a production webhook and return the items of the last node. */
   webhook(path: string, body: unknown): Promise<Record<string, unknown>[]>;
   stop(): Promise<void>;
@@ -51,6 +53,38 @@ export interface N8nOptions {
   otel?: { endpoint: string; key: string };
 }
 
+
+export interface Execution {
+  status: string;
+  /** The last node that ran: the failed one when the execution failed. */
+  failedNode: string | undefined;
+  /** Message and description of the error; empty without one. */
+  error: string;
+  /** Everything that n8n saved of the execution. */
+  raw: string;
+}
+
+/**
+ * Read the `flatted` format of n8n: an array whose first entry is the value, where a string
+ * inside an object or array is the index of another entry.
+ */
+function unflatten(text: string): unknown {
+  const entries = JSON.parse(text) as unknown[];
+  const seen = new Map<number, unknown>();
+  function read(index: number): unknown {
+    const entry = entries[index];
+    if (entry === null || typeof entry !== 'object') return entry;
+    const known = seen.get(index);
+    if (known !== undefined) return known;
+    const copy: Record<string, unknown> = Array.isArray(entry) ? ([] as never) : {};
+    seen.set(index, copy);
+    for (const [key, value] of Object.entries(entry)) {
+      copy[key] = typeof value === 'string' ? read(Number(value)) : value;
+    }
+    return copy;
+  }
+  return read(0);
+}
 export async function startN8n(options: N8nOptions): Promise<N8n> {
   const userFolder = await mkdtemp(join(tmpdir(), 'ctxflow-n8n-test-'));
   await install(options.packageDir, userFolder);
@@ -119,6 +153,12 @@ export async function startN8n(options: N8nOptions): Promise<N8n> {
     return (JSON.parse(text) as { data: T }).data;
   }
 
+  async function get<T>(path: string): Promise<T> {
+    const response = await fetch(`${url}/rest${path}`, { headers: { cookie } });
+    if (!response.ok) throw new Error(`n8n GET ${path}: ${response.status}`);
+    return ((await response.json()) as { data: T }).data;
+  }
+
   try {
     const deadline = Date.now() + START_TIMEOUT_MS;
     for (;;) {
@@ -150,6 +190,30 @@ export async function startN8n(options: N8nOptions): Promise<N8n> {
       const created = await rest<{ id: string; versionId: string }>('/workflows', workflow);
       await rest(`/workflows/${created.id}/activate`, { versionId: created.versionId });
       return created.id;
+    },
+    async lastExecution(workflowId) {
+      const deadline = Date.now() + WEBHOOK_TIMEOUT_MS;
+      const filter = encodeURIComponent(JSON.stringify({ workflowId }));
+      for (;;) {
+        const list = await get<{ results: { id: string; status: string }[] }>(
+          `/executions?filter=${filter}&limit=1`,
+        );
+        const [newest] = list.results;
+        if (newest && newest.status !== 'new' && newest.status !== 'running') {
+          const { data } = await get<{ data: string }>(`/executions/${newest.id}`);
+          const { resultData } = unflatten(data) as {
+            resultData: { error?: { message?: string; description?: string }; lastNodeExecuted?: string };
+          };
+          return {
+            status: newest.status,
+            failedNode: resultData.lastNodeExecuted,
+            error: [resultData.error?.message, resultData.error?.description].filter(Boolean).join(' '),
+            raw: data,
+          };
+        }
+        if (Date.now() > deadline) throw new Error(`no finished execution of workflow ${workflowId}`);
+        await sleep(100);
+      }
     },
     async webhook(path, body) {
       // n8n registers a webhook shortly after the activation. A 404 means that nothing ran.

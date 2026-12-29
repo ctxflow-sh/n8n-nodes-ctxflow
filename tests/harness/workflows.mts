@@ -154,7 +154,7 @@ function replyAndMerge(): WorkflowNode[] {
   ];
 }
 
-function model(bindings: Bindings, name: string, id: string): WorkflowNode {
+function model(bindings: Pick<Bindings, 'model' | 'modelUrl'>, name: string, id: string): WorkflowNode {
   return node(
     name,
     `${LANGCHAIN}lmChatOpenAi`,
@@ -281,6 +281,44 @@ export function failingWorkflow(path: string, ctxflow: WorkflowNode): Record<str
   graph.link('Before', 'Fails');
   graph.link('Fails', 'After');
   graph.link('After', 'ctxflow');
+  return graph.build(path);
+}
+
+/** Webhook and these nodes, one after the other. */
+export function chainWorkflow(path: string, ...nodes: WorkflowNode[]): Record<string, unknown> {
+  const graph = new Graph();
+  graph.add(webhook(path), ...nodes);
+  nodes.forEach((next, i) => graph.link(nodes[i - 1]?.name ?? 'Webhook', next.name));
+  return graph.build(path);
+}
+
+/** Webhook, one item for each entry of the list in this field, and this node. */
+export function splitWorkflow(path: string, field: string, last: WorkflowNode): Record<string, unknown> {
+  const graph = new Graph();
+  graph.add(webhook(path), splitOut(field), last);
+  graph.link('Webhook', 'Split');
+  graph.link('Split', last.name);
+  return graph.build(path);
+}
+
+/** Webhook, `before`, an AI Agent with a calculator, and the nodes of `after` in a chain. */
+export function agentChainWorkflow(
+  path: string,
+  bindings: Pick<Bindings, 'model' | 'modelUrl'>,
+  chain: { before?: WorkflowNode; systemMessage: string; after: WorkflowNode[] },
+): Record<string, unknown> {
+  const graph = new Graph();
+  const agent = node('AI Agent', `${LANGCHAIN}agent`, 3, {
+    promptType: 'define',
+    text: '={{ $json.body.q }}',
+    options: { systemMessage: chain.systemMessage },
+  });
+  const main = [...(chain.before ? [chain.before] : []), agent, ...chain.after];
+  graph.add(webhook(path), ...main);
+  main.forEach((next, i) => graph.link(main[i - 1]?.name ?? 'Webhook', next.name));
+  graph.add(model(bindings, 'Chat Model', MODEL), node('Calculator', `${LANGCHAIN}toolCalculator`, 1, {}));
+  graph.link('Chat Model', 'AI Agent', 'ai_languageModel');
+  graph.link('Calculator', 'AI Agent', 'ai_tool');
   return graph.build(path);
 }
 
