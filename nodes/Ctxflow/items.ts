@@ -43,7 +43,7 @@ export function agentNodeName(
 }
 
 const UNCERTAIN_RUN =
-	'ctxflow cannot tell which run of the AI Agent this item comes from: model calls, tools and times are not sent. Put the ctxflow node right after the AI Agent (inside the loop, if there is one)';
+	'ctxflow cannot tell which run of the AI Agent this item comes from, so it takes nothing from any run. Put the ctxflow node right after the AI Agent (inside the loop, if there is one)';
 
 /**
  * The agent run that the item comes from, or the warning that it cannot be told. `undefined` when
