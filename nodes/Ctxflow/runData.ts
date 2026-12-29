@@ -53,6 +53,18 @@ export function runKey(node: string, run: number): string {
 	return `${run}:${node}`;
 }
 
+/**
+ * The node types that never mix items and set the link of each item themselves, by the first type
+ * version that does. Checked in the source of n8n 2.50 and 3.7.
+ */
+const OWN_LINKS = new Map([
+	['n8n-nodes-base.set', 1],
+	['n8n-nodes-base.if', 2],
+	['n8n-nodes-base.switch', 2],
+	['n8n-nodes-base.filter', 1],
+	['n8n-nodes-base.splitInBatches', 1],
+]);
+
 const MODEL = 'ai_languageModel';
 const TOOL = 'ai_tool';
 
@@ -126,8 +138,23 @@ function readRun(node: string, run: number, value: unknown): NodeRun | undefined
 export interface Origin {
 	run: number;
 	item?: number;
-	/** A node on the way gave one item from several: n8n then links it to the first one. */
-	joined: boolean;
+}
+
+/** An item of an output of a node run. */
+interface Position {
+	node: string;
+	run: number;
+	output: number;
+	index: number;
+}
+
+/** The position of an item of the run and output that a source names. */
+function position(source: unknown, index: number): Position | undefined {
+	const { previousNode, previousNodeRun, previousNodeOutput } = asRecord(source);
+	const node = asString(previousNode);
+	if (node === undefined) return undefined;
+	const run = asNumber(previousNodeRun) ?? 0;
+	return { node, run, output: asNumber(previousNodeOutput) ?? 0, index };
 }
 
 /** The sub-node runs of each node run, and the node runs for which some of them are not known. */
@@ -139,12 +166,15 @@ interface Calls {
 
 export class RunData {
 	private readonly cache = new Map<string, Array<NodeRun | undefined>>();
+	private readonly feedCache = new Map<string, ISourceData[] | undefined>();
 	private calls?: Calls;
 
 	private constructor(
 		private readonly nodes: Record<string, unknown>,
 		/** The connections of the workflow by source node. */
 		private readonly connections: Record<string, unknown>,
+		/** The nodes of the workflow by name. */
+		private readonly workflowNodes: Record<string, unknown>,
 	) {}
 
 	/** The run data of the current execution, or `undefined` when it is not available. */
@@ -152,8 +182,9 @@ export class RunData {
 		const executionData: unknown = Reflect.get(context, 'runExecutionData');
 		const nodes = asRecord(asRecord(executionData).resultData).runData;
 		const workflow: unknown = Reflect.get(context, 'workflow');
-		const connections = asRecord(asRecord(workflow).connectionsBySourceNode);
-		return isRecord(nodes) ? new RunData(nodes, connections) : undefined;
+		const { connectionsBySourceNode, nodes: workflowNodes } = asRecord(workflow);
+		if (!isRecord(nodes)) return undefined;
+		return new RunData(nodes, asRecord(connectionsBySourceNode), asRecord(workflowNodes));
 	}
 
 	has(node: string): boolean {
@@ -301,11 +332,86 @@ export class RunData {
 	}
 
 	/**
-	 * The run and output that gave a node run its input, from the order of the execution. Certain only
-	 * when one output of one node is connected to the node, and the runs of the two alternate: each
-	 * run of the node starts after one more run that gave items, and before the next one.
+	 * The run of the agent behind the current input item, and the index of the item among the input
+	 * items of that run. Walks back from the current node, and only over certain steps: a node that
+	 * sets its own item links, or a run that received exactly one item. `undefined` otherwise, and
+	 * when the walk does not reach the agent.
 	 */
-	private feedOf(node: string, run: number): ISourceData | undefined {
+	origin(from: ISourceData, itemIndex: number, agent: string): Origin | undefined {
+		let at: Position = {
+			node: from.previousNode,
+			run: from.previousNodeRun ?? 0,
+			output: from.previousNodeOutput ?? 0,
+			index: itemIndex,
+		};
+		// Ends a cycle in run data that is not as expected.
+		for (let depth = 0; depth < 100; depth++) {
+			if (at.node === agent) return { run: at.run, item: this.link(at).item };
+			const before = this.setsOwnLinks(at.node) ? this.linked(at) : this.onlyInput(at);
+			if (!before) return undefined;
+			at = before;
+		}
+		return undefined;
+	}
+
+	/** Whether the node never mixes items and sets the link of each one itself. */
+	private setsOwnLinks(node: string): boolean {
+		const { type, typeVersion } = asRecord(this.workflowNodes[node]);
+		const since = OWN_LINKS.get(asString(type) ?? '');
+		return since !== undefined && (asNumber(typeVersion) ?? 0) >= since;
+	}
+
+	/** The one link of an item: the index of the item it comes from, when there is exactly one. */
+	private link({ node, run, output, index }: Position): {
+		item?: number;
+		/** Set by Loop Over Items on "done": where the item of each iteration comes from. */
+		source?: Record<string, unknown>;
+		input: number;
+	} {
+		const item = asRecord(this.runs(node)[run]?.mainOutputs[output]?.[index]);
+		const links = Array.isArray(item.pairedItem) ? item.pairedItem : [item.pairedItem];
+		if (links.length !== 1) return { input: 0 };
+		const paired = asRecord(links[0]);
+		return {
+			item: asNumber(links[0]) ?? asNumber(paired.item),
+			source: isRecord(paired.sourceOverwrite) ? paired.sourceOverwrite : undefined,
+			input: asNumber(paired.input) ?? 0,
+		};
+	}
+
+	/** The item that the link of this one names. */
+	private linked(at: Position): Position | undefined {
+		const { item, source, input } = this.link(at);
+		if (item === undefined) return undefined;
+		const record = asRecord(asArray(this.nodes[at.node])[at.run]);
+		return position(source ?? asArray(record.source)[input], item);
+	}
+
+	/** The item that the run received, when it received exactly one, from one source. */
+	private onlyInput({ node, run }: Position): Position | undefined {
+		const record = asRecord(asArray(this.nodes[node])[run]);
+		// n8n writes a wrong source on a run that went on after its tools.
+		const sources =
+			asRecord(record.metadata).nodeWasResumed === true
+				? [this.feeds(node)?.[run]]
+				: asArray(record.source).filter(isRecord);
+		const before = sources.length === 1 ? position(sources[0], 0) : undefined;
+		if (!before) return undefined;
+		const received = this.runs(before.node)[before.run]?.mainOutputs[before.output]?.length;
+		return received === 1 ? before : undefined;
+	}
+
+	/**
+	 * The run and output that gave each run of a node its input, from the order of the execution.
+	 * Certain only when one output of one node is connected to the node, and the runs of the two
+	 * alternate: each run of the node starts after one more run that gave items, and before the next.
+	 */
+	private feeds(node: string): ISourceData[] | undefined {
+		if (!this.feedCache.has(node)) this.feedCache.set(node, this.readFeeds(node));
+		return this.feedCache.get(node);
+	}
+
+	private readFeeds(node: string): ISourceData[] | undefined {
 		const inputs = Object.entries(this.connections).flatMap(([from, types]) =>
 			asArray(asRecord(types).main).flatMap((targets, output) =>
 				asArray(targets)
@@ -327,52 +433,9 @@ export class RunData {
 				const next = feeds[at + 1];
 				return start !== undefined && feed && feed.order < start && !(next && next.order < start);
 			});
-		const feed = alternate ? feeds[run] : undefined;
-		return feed && { previousNode: from, previousNodeOutput: output, previousNodeRun: feed.run };
-	}
-
-	/**
-	 * The run of the agent behind the current input item, and the index of the item among the input
-	 * items of that run. Follows `pairedItem` back through the nodes between the agent and the current
-	 * node, as n8n does for `$('Node').item`. `lost`: a link is missing or not certain. `elsewhere`:
-	 * the trail reaches the start of the workflow without the agent.
-	 */
-	origin(from: ISourceData, itemIndex: number, agent: string): Origin | 'lost' | 'elsewhere' {
-		let node = from.previousNode;
-		let run = from.previousNodeRun ?? 0;
-		let output = from.previousNodeOutput ?? 0;
-		let index = itemIndex;
-		let joined = false;
-		// Whether the node just left gave a single item, linked to the first one of its input.
-		let single = false;
-		for (let depth = 0; depth < 100; depth++) {
-			const outputs = this.runs(node)[run]?.mainOutputs ?? [];
-			joined ||= single && (outputs[output]?.length ?? 0) > 1;
-			single = outputs.flat().length === 1;
-			const item = asRecord(outputs[output]?.[index]);
-			const links = Array.isArray(item.pairedItem) ? item.pairedItem : [item.pairedItem];
-			const paired = links.length === 1 ? asRecord(links[0]) : {};
-			const previous =
-				links.length === 1 ? (asNumber(links[0]) ?? asNumber(paired.item)) : undefined;
-			if (node === agent) return { run, item: previous, joined };
-			single &&= previous === 0;
-			const record = asRecord(asArray(this.nodes[node])[run]);
-			// A node that gathers items of several runs, as Loop Over Items, names the source of each.
-			const own = isRecord(paired.sourceOverwrite) ? paired.sourceOverwrite : undefined;
-			const sources = asArray(record.source);
-			if (!own && Array.isArray(record.source) && !sources.some(isRecord)) return 'elsewhere';
-			if (previous === undefined) return 'lost';
-			// The source of a node that went on after its tools has a wrong run and output.
-			const resumed = asRecord(record.metadata).nodeWasResumed === true;
-			const source =
-				own ?? asRecord(resumed ? this.feedOf(node, run) : sources[asNumber(paired.input) ?? 0]);
-			const sourceNode = asString(source.previousNode);
-			if (sourceNode === undefined) return 'lost';
-			node = sourceNode;
-			run = asNumber(source.previousNodeRun) ?? 0;
-			output = asNumber(source.previousNodeOutput) ?? 0;
-			index = previous;
-		}
-		return 'lost';
+		if (!alternate) return undefined;
+		return feeds.flatMap((feed) =>
+			feed ? [{ previousNode: from, previousNodeOutput: output, previousNodeRun: feed.run }] : [],
+		);
 	}
 }
