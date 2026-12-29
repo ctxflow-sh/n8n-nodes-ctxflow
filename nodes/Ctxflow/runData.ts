@@ -54,8 +54,8 @@ export function runKey(node: string, run: number): string {
 }
 
 /**
- * The node types that never mix items and set the link of each item themselves, by the first type
- * version that does. Checked in the source of n8n 2.50 and 3.7.
+ * The node types that never mix items and keep the link of each item true: they set it, or they pass
+ * on the item objects of their input. Each with its first type version that does. Checked in the source of n8n 2.50 and 3.7.
  */
 const OWN_LINKS = new Map([
 	['n8n-nodes-base.set', 1],
@@ -63,6 +63,9 @@ const OWN_LINKS = new Map([
 	['n8n-nodes-base.switch', 2],
 	['n8n-nodes-base.filter', 1],
 	['n8n-nodes-base.splitInBatches', 1],
+	['n8n-nodes-base.sort', 1],
+	['n8n-nodes-base.limit', 1],
+	['n8n-nodes-base.noOp', 1],
 ]);
 
 const MODEL = 'ai_languageModel';

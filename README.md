@@ -154,7 +154,8 @@ setting of the workflow applies to the execution.
   trusts only these ways from the agent to the ctxflow node:
   - The ctxflow node is right after the AI Agent.
   - Each node between them is **Edit Fields**, **IF** (version 2 or later), **Switch** (version 2 or
-    later), **Filter** or **Loop Over Items**, also through its **done** output.
+    later), **Filter**, **Sort**, **Limit**, **No Operation** or **Loop Over Items**, also through its
+    **done** output.
   - Any other node between them received exactly one item in that run, from one node. For example, a
     **Code** node or a second agent inside a loop that processes one item at a time.
 - In all other cases the turn is sent with question, answer, conversation and user, but without
