@@ -1,0 +1,64 @@
+{
+	"name": "@ctxflow/n8n-nodes-observer",
+	"version": "0.0.0",
+	"description": "n8n community node for ctxflow: see the questions, answers, model calls, tools and documents of your AI agents, and each step of your workflows",
+	"license": "MIT",
+	"homepage": "https://ctxflow.sh",
+	"keywords": [
+		"n8n-community-node-package",
+		"n8n",
+		"n8n-nodes",
+		"ctxflow",
+		"ai-agents",
+		"llm-observability",
+		"observability",
+		"opentelemetry",
+		"rag"
+	],
+	"author": {
+		"name": "ctxflow",
+		"email": "oscar@ctxflow.sh"
+	},
+	"repository": {
+		"type": "git",
+		"url": "git+https://github.com/ctxflow-sh/n8n-nodes-ctxflow.git"
+	},
+	"bugs": {
+		"url": "https://github.com/ctxflow-sh/n8n-nodes-ctxflow/issues"
+	},
+	"scripts": {
+		"build": "n8n-node build",
+		"build:watch": "tsc --watch",
+		"dev": "n8n-node dev",
+		"lint": "n8n-node lint",
+		"lint:fix": "n8n-node lint --fix",
+		"typecheck": "tsc --noEmit"
+	},
+	"files": [
+		"dist"
+	],
+	"publishConfig": {
+		"access": "public"
+	},
+	"n8n": {
+		"n8nNodesApiVersion": 1,
+		"strict": true,
+		"credentials": [
+			"dist/credentials/CtxflowApi.credentials.js"
+		],
+		"nodes": [
+			"dist/nodes/Ctxflow/Ctxflow.node.js"
+		]
+	},
+	"devDependencies": {
+		"@n8n/node-cli": "1.7.4",
+		"@types/node": "^22.0.0",
+		"eslint": "9.29.0",
+		"n8n-workflow": "2.50.15",
+		"prettier": "3.6.2",
+		"typescript": "5.9.2"
+	},
+	"peerDependencies": {
+		"n8n-workflow": "*"
+	}
+}
