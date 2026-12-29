@@ -3,7 +3,8 @@
 An [n8n](https://n8n.io) community node for [ctxflow](https://ctxflow.sh). Put the **ctxflow** node
 after an AI Agent and see each question and answer in ctxflow as a turn of a conversation, with the
 model calls and their tokens, the tool calls and the retrieved documents. Put it at the end of a
-workflow and see each execution as a pipeline run, with one step for each node that ran.
+workflow and see each execution as a pipeline run, with one step for each node that ran. It also
+sends scores of the answers to ctxflow, and gets the prompts that you manage there.
 
 The node has two operations for a turn:
 
@@ -44,6 +45,8 @@ Connect the node after the AI Agent: resource **Turn**, operation **Record**.
 | End User ID            | Option. ID of the person who asked                                               |
 | Document ID Field      | Option. Metadata field of the retrieved documents with the ID of the source      |
 | Include Workflow Steps | Option, off by default. See [Workflow steps](#workflow-steps)                    |
+| Prompt Name            | Option. Name of the ctxflow prompt that the AI Agent used. See [Prompt](#prompt) |
+| Prompt Version         | Option. Version of that prompt                                                   |
 | Send Text              | Option, on by default. When off, no text of the questions and answers leaves n8n |
 
 Usual expressions for **Question** and **Conversation ID**:
@@ -147,6 +150,155 @@ customers, set **End User ID** for all of them or for none.
 The names of the workflow and its nodes are sent also when the workflow redacts its execution data. A
 disabled node counts as a step, because n8n records it.
 
+### Score
+
+Send a score of an answer to ctxflow: resource **Score**, operation **Create**. Each item gives one
+score.
+
+| Parameter   | Value                                                                               |
+| ----------- | ----------------------------------------------------------------------------------- |
+| Trace ID    | `ctxflow.traceId` from the output of **Turn > Record**. The default reads it        |
+| Span ID     | `ctxflow.spanId` from the same output. The default reads it. Empty: the whole trace |
+| Score Field | Name of the score field. ctxflow creates it when your project does not have it      |
+| Value Type  | **Number** (0 to 1, 1 is best), **Like** (true or false) or **Text**                |
+| Value       | The score                                                                           |
+| Comment     | Option                                                                              |
+| Source      | Option. **End User** (default) or **API**                                           |
+| Author      | Option. Who gave the score                                                          |
+
+The item goes on unchanged, and its `ctxflow` gets `score`:
+
+```json
+{ "ctxflow": { "traceId": "…", "score": { "field": "helpful", "sent": true } } }
+```
+
+**Example: the vote of a user.** Your application keeps the `traceId` and the `spanId` of each
+answer, and posts them with the vote to a webhook: `{ "traceId": "…", "spanId": "…", "vote": true }`.
+
+```json
+{
+	"nodes": [
+		{
+			"name": "Webhook",
+			"type": "n8n-nodes-base.webhook",
+			"typeVersion": 2,
+			"position": [0, 0],
+			"parameters": { "httpMethod": "POST", "path": "vote" }
+		},
+		{
+			"name": "ctxflow",
+			"type": "@ctxflow/n8n-nodes-observer.ctxflow",
+			"typeVersion": 1,
+			"position": [240, 0],
+			"parameters": {
+				"resource": "score",
+				"operation": "create",
+				"traceId": "={{ $json.body.traceId }}",
+				"spanId": "={{ $json.body.spanId }}",
+				"scoreField": "helpful",
+				"valueType": "like",
+				"likeValue": "={{ $json.body.vote }}"
+			}
+		}
+	],
+	"connections": {
+		"Webhook": { "main": [[{ "node": "ctxflow", "type": "main", "index": 0 }]] }
+	}
+}
+```
+
+### Prompt
+
+Use a prompt that you manage in ctxflow: resource **Prompt**, operation **Get**. It gives the text of
+a live version, so that you change the prompt in ctxflow and not in the workflow.
+
+| Parameter       | Value                                                                              |
+| --------------- | ---------------------------------------------------------------------------------- |
+| Prompt Name     | Name of the prompt in ctxflow                                                      |
+| Conversation ID | The same ID always gets the same version. Empty: a random version for each item    |
+| Variables       | Values for the `{{name}}` variables of the text. A variable without value is error |
+| Fallback Text   | Option. Text to use when ctxflow does not answer or has no such prompt             |
+
+The item goes on unchanged, and its `ctxflow` gets `prompt`:
+
+```json
+{ "ctxflow": { "prompt": { "name": "support", "version": 2, "text": "…" } } }
+```
+
+With the fallback text, `version` is `null` and `warning` says why. Without a fallback text, the node
+fails.
+
+**Example: a chat with a managed prompt.** `Chat Trigger > ctxflow (Prompt > Get) > AI Agent >
+ctxflow (Turn > Record)`. The **System Message** of the agent is the text of the prompt, and **Turn >
+Record** has the options **Prompt Name** and **Prompt Version**, so that ctxflow shows which version
+each model call used. Create a prompt named `support` in ctxflow and publish it first.
+
+```json
+{
+	"nodes": [
+		{
+			"name": "When chat message received",
+			"type": "@n8n/n8n-nodes-langchain.chatTrigger",
+			"typeVersion": 1.1,
+			"position": [0, 0],
+			"parameters": {}
+		},
+		{
+			"name": "Get Prompt",
+			"type": "@ctxflow/n8n-nodes-observer.ctxflow",
+			"typeVersion": 1,
+			"position": [220, 0],
+			"parameters": {
+				"resource": "prompt",
+				"operation": "get",
+				"promptName": "support",
+				"promptKey": "={{ $json.sessionId }}"
+			}
+		},
+		{
+			"name": "AI Agent",
+			"type": "@n8n/n8n-nodes-langchain.agent",
+			"typeVersion": 3,
+			"position": [440, 0],
+			"parameters": {
+				"options": { "systemMessage": "={{ $json.ctxflow.prompt.text }}" }
+			}
+		},
+		{
+			"name": "OpenAI Chat Model",
+			"type": "@n8n/n8n-nodes-langchain.lmChatOpenAi",
+			"typeVersion": 1.3,
+			"position": [440, 220],
+			"parameters": {}
+		},
+		{
+			"name": "ctxflow",
+			"type": "@ctxflow/n8n-nodes-observer.ctxflow",
+			"typeVersion": 1,
+			"position": [800, 0],
+			"parameters": {
+				"question": "={{ $('When chat message received').item.json.chatInput }}",
+				"conversationId": "={{ $('When chat message received').item.json.sessionId }}",
+				"options": {
+					"promptName": "={{ $('Get Prompt').item.json.ctxflow.prompt.name }}",
+					"promptVersion": "={{ $('Get Prompt').item.json.ctxflow.prompt.version }}"
+				}
+			}
+		}
+	],
+	"connections": {
+		"When chat message received": {
+			"main": [[{ "node": "Get Prompt", "type": "main", "index": 0 }]]
+		},
+		"Get Prompt": { "main": [[{ "node": "AI Agent", "type": "main", "index": 0 }]] },
+		"AI Agent": { "main": [[{ "node": "ctxflow", "type": "main", "index": 0 }]] },
+		"OpenAI Chat Model": {
+			"ai_languageModel": [[{ "node": "AI Agent", "type": "ai_languageModel", "index": 0 }]]
+		}
+	}
+}
+```
+
 ## Example workflow
 
 Copy this JSON and paste it on an empty n8n canvas. Then add your model and ctxflow credentials.
@@ -211,7 +363,8 @@ To record the turns of agents that fail, set **On Error** of the AI Agent to **C
 ## What is sent
 
 This section is about **Turn > Record** and the workflow steps. [Link to Trace](#link-to-trace)
-sends only the IDs.
+sends only the IDs. **Score > Create** sends the fields of the score. **Prompt > Get** sends only the
+name of the prompt: the Conversation ID and the variables stay in n8n.
 
 For the workflow steps: the workflow ID and name, the execution ID and, for each step, the node name,
 start and end time, whether it failed, the type of the error and the steps it got data from. Never
@@ -223,6 +376,7 @@ One trace for each item (with the workflow steps, one trace for each execution),
 | Part          | Data                                                                                                     |
 | ------------- | -------------------------------------------------------------------------------------------------------- |
 | Turn          | Agent node name, question, answer, conversation ID, end user ID, workflow ID and name, execution ID      |
+| Prompt        | With **Prompt Name**: name and version, on the turn and on the model calls of the agent                  |
 | Model call    | Model, provider, input and output tokens, the messages of the call and the generated text                |
 | Tool call     | Tool name, call ID, arguments and result                                                                 |
 | Retrieval     | For a vector store used as a tool: also, for each document, its source ID and a SHA-256 hash of its text |
@@ -249,6 +403,15 @@ The limits about model calls, tool calls, documents and text are those of **Turn
 - Workflow steps: with several ctxflow nodes in one execution, each one sends the whole run so far.
   ctxflow keeps one copy of each step.
 - Workflow steps: ctxflow shows the first 2000 steps of a run.
+- **Score > Create** and **Prompt > Get** fail when they cannot do their work. With **On Error** set
+  to continue, n8n gives the item with `error`.
+- Score: a misspelled **Score Field** makes a new field in your project.
+- Score: items go to ctxflow in groups of 100. ctxflow refuses the same field twice for the same
+  trace and span in one group.
+- Prompt: the node downloads a prompt once in each execution and keeps no copy between executions.
+  The fallback text is also used when the Ingest Key is wrong.
+- Prompt: ctxflow shows the prompt of a turn from its model calls. A turn without model calls shows
+  none, and the calls of a sub-agent are not marked.
 - The node reads the run data of the execution, which n8n does not document. If a version of n8n
   changes it, the turn is still sent with question, answer, conversation and user, and `warning` says
   what is missing.
@@ -291,9 +454,9 @@ The limits about model calls, tool calls, documents and text are those of **Turn
 - Documents are recognized only for vector store nodes used directly as a tool of the agent, with
   their metadata included.
 - What happens inside another workflow that a tool calls is not sent.
-- The node never stops the workflow because ctxflow does not answer or refuses the data. One
-  execution of the node waits at most 10 seconds in total, does not retry, does not follow
-  redirects, and reports `sent: false` with the reason.
+- **Turn** and **Workflow** never stop the workflow because ctxflow does not answer or refuses the
+  data. With any operation, one execution of the node waits at most 10 seconds in total, does not retry, does not follow
+  redirects. **Turn** and **Workflow** then report `sent: false` with the reason.
 
 ## License
 
